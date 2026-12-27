@@ -23,6 +23,17 @@ pub enum std.sys.WinFindPathCheck {
     RootOrDot,
 }
 
+/// Root length of a non-verbatim UNC path whose server name starts at or after `start`, through the
+/// first separator after the share. Repeated separators around the server count as one, as in Win32.
+priv fn win_unc_share_root_len(units: [u16], start: u64, len: u64) -> u64 {
+    let i = start
+    while i < len && win_u16_is_sep(units[i]) { i += 1 }
+    while i < len && !win_u16_is_sep(units[i]) { i += 1 }
+    while i < len && win_u16_is_sep(units[i]) { i += 1 }
+    while i < len && !win_u16_is_sep(units[i]) { i += 1 }
+    if i < len { i + 1 } else { len }
+}
+
 /// Computes the immutable root prefix length (in UTF-16 code units) of `units[0..len]`, covering
 /// `\\?\UNC\srv\share\`, `\\.\UNC\srv\share\`, `\\?\C:\`, `\\.\C:\`, `\\?\Volume{...}\`,
 /// `\\srv\share\`, `C:\`, `C:`, and `\`. Strict verbatim `\\?\` treats only `\` as a separator;
@@ -50,13 +61,7 @@ priv fn win_wide_slice_root_len(units: [u16], len: u64) -> u64 {
                 }
                 return len
             }
-            // Non-verbatim device paths collapse repeated separators between server and share.
-            let i: u64 = 8
-            while i < len && win_u16_is_sep(units[i]) { i += 1 }
-            while i < len && !win_u16_is_sep(units[i]) { i += 1 }
-            while i < len && win_u16_is_sep(units[i]) { i += 1 }
-            while i < len && !win_u16_is_sep(units[i]) { i += 1 }
-            return if i < len { i + 1 } else { len }
+            return win_unc_share_root_len(units, 8, len)
         }
         for i in 4..len {
             if if is_verbatim { units[i] == 92 } else { win_u16_is_sep(units[i]) } {
@@ -66,14 +71,7 @@ priv fn win_wide_slice_root_len(units: [u16], len: u64) -> u64 {
         return len
     }
     if len >= 2u64 && win_u16_is_sep(units[0]) && win_u16_is_sep(units[1]) {
-        let slashes: u64 = 0u64
-        for i in 2u64..len {
-            if win_u16_is_sep(units[i]) {
-                slashes += 1u64
-                if slashes == 2u64 { return i + 1u64 }
-            }
-        }
-        len
+        win_unc_share_root_len(units, 2, len)
     } else if len >= 3u64 && win_u16_is_ascii_alpha(units[0]) && units[1] == 58u16 && win_u16_is_sep(units[2]) {
         3u64
     } else if len >= 2u64 && win_u16_is_ascii_alpha(units[0]) && units[1] == 58u16 {

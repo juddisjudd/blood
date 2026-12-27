@@ -738,6 +738,35 @@ test "device-namespace paths treat both slashes as separators and preserve UNC s
     assert std.sys.utf16_to_utf8(joined)? == "\\\\.\\UNC\\srv\\share\\foo"
 }
 
+test "plain UNC roots keep the share when separators repeat after the server" {
+    RenameReleaseJob.check_root_len("\\\\srv\\share\\dir", 12)
+    RenameReleaseJob.check_root_len("\\\\srv\\\\share\\dir", 13)
+    RenameReleaseJob.check_root_len("//srv///share/dir", 14)
+    RenameReleaseJob.check_root_len("\\\\srv\\\\share", 12)
+    RenameReleaseJob.check_root_len("\\\\srv\\\\", 7)
+    RenameReleaseJob.check_root_len("\\\\srv", 5)
+    RenameReleaseJob.check_root_len("\\\\", 2)
+
+    ren_test_check_trim("\\\\srv\\\\share\\", "\\\\srv\\\\share\\", .Absent)
+    ren_test_check_trim("\\\\srv\\\\share\\a\\", "\\\\srv\\\\share\\a", .Present)
+
+    let share = ren_test_u16("\\\\srv\\\\share")
+    assert std.sys.win_check_find_fallback_path(share.view_of(), share.len()) is .RootOrDot
+    let file = ren_test_u16("\\\\srv\\\\share\\f")
+    assert std.sys.win_check_find_fallback_path(file.view_of(), file.len()) is .Ok { trimmed_len: 14 }
+
+    let base = std.sys.utf8_to_utf16_nul("\\\\srv\\\\share\\dir")
+    for (rel, want) in [
+        ("..\\..", "\\\\srv\\\\share\\"),
+        ("..\\..\\x", "\\\\srv\\\\share\\x"),
+        ("\\other", "\\\\srv\\\\share\\other"),
+        ("child", "\\\\srv\\\\share\\dir\\child"),
+    ] {
+        let joined = std.sys.win_join_wide_path(base.view_of(), rel)
+        assert std.sys.utf16_to_utf8(joined)? == want
+    }
+}
+
 test "Windows Fs.rename enforces trailing-slash and dot-leaf rules on device paths with slashes" {
     if !(std.os.target() is .Windows) { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
