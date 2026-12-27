@@ -217,3 +217,19 @@ test "Windows stat and open reject trailing separator or dot on files without mu
         }
     }
 }
+
+test "Windows Fs finds a long path spelled with repeated separators" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("win_long_sep")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = std.r#test.TempDir.path(td)
+        let name = ""
+        for _i in 0..240 { name.push("a") }
+        std.sys.Fs.create_dir("$base/$name")?
+        std.sys.write_text("$base/$name/f.txt", "found")?
+        assert std.sys.Fs.read_text("$base//$name\\\\f.txt")? == "found"
+        std.sys.write_text("$base//$name//g.txt", "written")?
+        assert std.sys.Fs.read_text("$base/$name/g.txt")? == "written"
+    }
+}

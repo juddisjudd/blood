@@ -402,6 +402,40 @@ test "win_encode_wide_path_into fits 259-unit and 265-unit UNC expansion on stac
     assert decode_wide_encoded(stk, heap, e266)? == exp266
 }
 
+/// Asserts both wide-path encoders turn `path` into `want`.
+priv fn assert_wide_path(path: str, want: str) needs { std.test.Asserts } fails { std.sys.WinPathError, std.sys.Utf16Invalid } {
+    let stk = std.sys.WinWideScratch { units: [0u16; 272] }
+    let heap: Vec<u16> = []
+    let enc = std.sys.win_encode_wide_path_into(path, mut stk, mut heap)?
+    assert decode_wide_encoded(stk, heap, enc)? == want
+    assert std.sys.utf16_to_utf8(std.sys.to_win32_wide_path(path))? == want
+}
+
+test "long drive and UNC paths collapse repeated separators under the verbatim prefix" {
+    for n in [245u64, 300] {
+        let tail = ""
+        for _i in 0..n { tail.push("a") }
+        for path in ["C:/d//$tail", "C:\\d\\\\$tail", "C:/d/\\$tail", "C:\\d\\/$tail", "C:///d////$tail"] {
+            assert_wide_path(path, "\\\\?\\C:\\d\\$tail")?
+        }
+        assert_wide_path("C:/日//$tail//", "\\\\?\\C:\\日\\$tail\\")?
+        for path in ["\\\\srv\\sh\\\\$tail", "\\\\srv\\\\sh\\$tail", "//srv//sh//$tail"] {
+            assert_wide_path(path, "\\\\?\\UNC\\srv\\sh\\$tail")?
+        }
+    }
+}
+
+test "repeated separators stay in short, relative, dotted, verbatim, and device paths" {
+    let tail = ""
+    for _i in 0..245 { tail.push("a") }
+    assert_wide_path("C:/d//a", "C:\\d\\\\a")?
+    assert_wide_path("d//$tail", "d\\\\$tail")?
+    assert_wide_path("C:/d//../$tail", "C:\\d\\\\..\\$tail")?
+    for path in ["\\\\?\\C:\\d\\\\$tail", "\\\\.\\pipe\\\\$tail"] {
+        assert_wide_path(path, path)?
+    }
+}
+
 test "device-prefixed paths keep forward slashes and are never long-path prefixed" {
     let dev: str = "\\\\.\\pipe\\keep/slash"
     assert std.path.win_is_verbatim_path(dev)
