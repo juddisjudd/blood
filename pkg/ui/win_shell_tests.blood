@@ -251,6 +251,21 @@ test "every C file in pkg/ui/win compiles cleanly under clang -std=c23 -Wall -We
     }
 }
 
+@target(os: "windows")
+test "ui.desktop compiles for x86_64 Windows under the no-inline-asm flags external packages get" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemProcess } {
+        let out = run_cmd([
+            "clang.exe", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS",
+            "--target=x86_64-pc-windows-msvc",
+            "-fno-gnu-inline-asm", "-fno-asm-blocks", "-fno-autolink",
+            "-Ipkg/ui/desktop", "-fsyntax-only", "pkg/ui/desktop/win/desktop_win.c",
+        ])?
+        assert out.stderr == ""
+        assert out.status is std.sys.Exit.Code { code: 0 }
+    }
+}
+
 test "the headless Windows D3D12 + DirectWrite renderer passes odd-width 257x193 readback, all 6 PSOs, subpixel TextRun.shift, device-removed recovery, and zero handle leaks on WARP and HW" {
     if std.os.target_os() != 2u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
