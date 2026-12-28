@@ -529,12 +529,29 @@ pub const CC_SCRUBBED_ENV: [str; 12] = [
     "EXTERNAL_INCLUDE",
 ]
 
+/// Whether `;`-separated `include` supplies the MSVC (`vcruntime.h`) and UCRT (`corecrt.h`) headers
+/// that every Windows C runtime header needs, as `vcvars64` and portable MSVC setups do.
+priv fn win_include_has_crt(include: str) -> bool needs { std.os.Libc } {
+    let dirs = split_path_list(include, .Windows)
+    for header in ["vcruntime.h", "corecrt.h"] {
+        for d in dirs {
+            if host_path_is_file(path_join_sep(d, header)) { break }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
 /// The inherited environment without [[CC_SCRUBBED_ENV]] (names matched ASCII case-insensitively,
-/// as Windows reads them), keeping `CLANG_NO_DEFAULT_CONFIG` inherited.
+/// as Windows reads them), keeping `CLANG_NO_DEFAULT_CONFIG` inherited. A Windows host also drops an
+/// `INCLUDE` without the C runtime headers ([[win_include_has_crt]]): any value stops Clang from
+/// finding Visual Studio and the Windows SDK itself.
 pub fn cc_scrubbed_env() -> Vec<str> needs { std.os.Libc } {
     let inherited = provide { std.sys.ProcSys } { std.sys.inherited_env() }
     let out: Vec<str> = []
     for e in inherited {
+        if std.os.windows() && ascii_starts_with_ignore_case(e, "INCLUDE=") && !win_include_has_crt(e[8..]) { continue }
         let scrubbed = for name in CC_SCRUBBED_ENV {
             if ascii_starts_with_ignore_case(e, "$name=") { break true }
         } else {

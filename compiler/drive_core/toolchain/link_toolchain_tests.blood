@@ -2649,6 +2649,38 @@ test "drive_core: cc_scrubbed_env strips all 12 override vars and keeps CLANG_NO
     }
 }
 
+@target(os: "windows")
+test "drive_core: cc_scrubbed_env keeps INCLUDE only when it holds the MSVC and UCRT headers" {
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("cc-env-include")?
+        defer { std.os.remove_all(dir) ?? () }
+        let other = path_join_sep(dir, "other")
+        let msvc = path_join_sep(dir, "msvc")
+        let ucrt = path_join_sep(dir, "ucrt")
+        for d in [other.clone(), msvc.clone(), ucrt.clone()] { std.os.mkdir_all(d)? }
+        write_rsp(path_join_sep(other, "pcap.h"), "")?
+        write_rsp(path_join_sep(msvc, "vcruntime.h"), "")?
+        write_rsp(path_join_sep(ucrt, "corecrt.h"), "")?
+        let old = tcm_env_var("INCLUDE")
+        defer { tcm_restore_env("INCLUDE", old) }
+        for (value, kept) in [
+            (other.clone(), false),
+            ("$dir\\absent", false),
+            ("$other;$msvc", false),
+            ("$other;$ucrt", false),
+            ("$msvc;$ucrt", true),
+            ("$other;;$msvc;$ucrt;", true),
+        ] {
+            host_setenv("INCLUDE", value)
+            let env = cc_scrubbed_env()
+            assert env.contains("INCLUDE=$value") == kept
+            if !kept {
+                for e in env { assert !ascii_starts_with_ignore_case(e, "INCLUDE=") }
+            }
+        }
+    }
+}
+
 test "drive_core: link and clang probe spawns scrub CC_SCRUBBED_ENV" {
     if !(std.os.target() is .Linux | .MacOs) { return }
     provide { std.os.Libc } {
