@@ -213,6 +213,10 @@ pub fn std.sys.spawn_io() -> std.sys.IoChild needs { std.sys.Process } {
     let _ = provide { std.os.Libc } { std.os.Libc.open_raw(19u64) }
     std.sys.IoChild { x: 1u64 }
 }
+pub fn std.sys.spawn_io_raw() -> std.sys.IoChild needs { std.sys.Process } {
+    let _ = provide { std.os.Libc } { std.os.Libc.open_raw(19u64) }
+    std.sys.IoChild { x: 1u64 }
+}
 pub fn std.sys.spawn_stdin() -> std.sys.PipeChild needs { std.sys.Process } {
     let _ = provide { std.os.Libc } { std.os.Libc.open_raw(20u64) }
     std.sys.PipeChild { x: 1u64 }
@@ -1107,6 +1111,7 @@ pub fn ok_noop() -> u64 { 0u64 }
                 "std.SharedReadMap.close",
                 "std.SharedReadWriteMap.close",
                 "std.sys.spawn_io",
+                "std.sys.spawn_io_raw",
                 "std.sys.spawn_stdin",
                 "std.sys.spawn_stdin_raw",
                 "std.sys.spawn_stdout_raw",

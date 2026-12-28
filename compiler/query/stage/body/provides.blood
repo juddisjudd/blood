@@ -74,14 +74,14 @@ priv fn rt_host_reach_only_boundary_label(label: str) -> bool {
 /// - `std.SharedReadMap.close`, `std.SharedReadWriteMap.close`: consume a `linear` handle with
 ///   only `priv` fields by move; `empty`/`from_bytes`/`from_vec` are no-ops, and live mappings
 ///   come solely from `SystemFs.mmap_shm_ro_fd`/`std.sys.mmap_shm_rw_fd`.
-/// - `std.sys.spawn_io`, `std.sys.spawn_stdin`, `std.sys.spawn_stdin_raw`,
+/// - `std.sys.spawn_io`, `std.sys.spawn_io_raw`, `std.sys.spawn_stdin`, `std.sys.spawn_stdin_raw`,
 ///   `std.sys.spawn_stdout_raw`, `std.sys.run_bytes`, `std.sys.run_raw_inherit`,
 ///   `std.sys.run_batch`, `std.sys.run_bytes_batch`, `std.sys.run_capture_batch`,
 ///   `std.sys.run_argvs`: declare `needs { std.sys.Process }` and check the sealed
 ///   `Process.native_spawn_token()` via `std.sys.allows_native_spawn()` (directly, or first in
 ///   `batch_run` after pure `batch_progress` or `argv_command`) before any `provide`, syscall, or
 ///   target branch, failing `IoKind.Denied` when the active `Process` layer is not
-///   `std.sys.SystemProcess`; `raw_program_label` in the three single-command raw helpers is pure
+///   `std.sys.SystemProcess`; `raw_program_label` in the single-command raw helpers is pure
 ///   lossy UTF-8 decoding, and `run_bytes_batch` calls `command_of_raw` and
 ///   `prepare_raw_batch_for_windows` only after the check.
 /// - `std.sys.ReadPipeChild.read_some`, `std.sys.ReadPipeChild.read_within`,
@@ -105,8 +105,8 @@ priv fn rt_host_reach_only_boundary_label(label: str) -> bool {
 ///   `std.sys.IoChild.wait`, `std.sys.IoChild.abort`, `std.sys.IoChild.detach`: operate only on a
 ///   `pub struct std.sys.IoChild` that is structurally linear via `priv guard: PipeChildGuard`
 ///   (all `priv` fields, no `Copy`/`Clone`/`Default`/`@repr(C)`), constructed solely by
-///   `std.sys.spawn_io` after `allows_native_spawn()`; `close_stdin`, `close`, `close_exit`,
-///   `wait`, `abort`, and `detach` declare `needs { std.sys.Process }` and restore the handle's
+///   `std.sys.spawn_io` (which `std.sys.spawn_io_raw` calls) after `allows_native_spawn()`;
+///   `close_stdin`, `close`, `close_exit`, `wait`, `abort`, and `detach` declare `needs { std.sys.Process }` and restore the handle's
 ///   internal sealed `SigpipeGuard`, while `write_all`, `write_some`, `read_stdout_some`,
 ///   `read_stdout_within`, `read_stderr_some`, `read_stderr_within`, `try_wait`, and `wait_within`
 ///   omit `needs { std.sys.Process }` like `Uring.{try_close,close,submit_and_wait,pop_cqe}` and
@@ -142,7 +142,7 @@ priv fn std_cap_host_reach_boundary(full: str) -> bool {
         "std.sys.Poller.waker" | "std.sys.Waker.wake"
         | "std.sys.mmap_shm_rw_fd" | "std.sys.write_at_non_append_fd" | "std.sys.set_file_mode"
         | "std.SharedReadMap.close" | "std.SharedReadWriteMap.close"
-        | "std.sys.spawn_io" | "std.sys.spawn_stdin" | "std.sys.spawn_stdin_raw"
+        | "std.sys.spawn_io" | "std.sys.spawn_io_raw" | "std.sys.spawn_stdin" | "std.sys.spawn_stdin_raw"
         | "std.sys.spawn_stdout_raw" | "std.sys.run_bytes" | "std.sys.run_raw_inherit"
         | "std.sys.run_batch" | "std.sys.run_bytes_batch"
         | "std.sys.run_capture_batch" | "std.sys.run_argvs"

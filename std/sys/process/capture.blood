@@ -393,6 +393,27 @@ pub fn std.sys.SpawnOptions.piped() -> std.sys.SpawnOptions {
     }
 }
 
+/// Spawns raw-byte command `cmd` like [[std.sys.spawn_io]], including its `cwd`, `env`, and
+/// `raw_win_args`. Fails `IoKind.Denied` when the active `Process` layer disallows native spawning,
+/// and `IoKind.Invalid` on Windows when an argument is not valid UTF-8.
+pub fn std.sys.spawn_io_raw(cmd: std.sys.RawCommand, options: std.sys.SpawnOptions) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let label: str = raw_program_label(cmd)
+    if !std.sys.allows_native_spawn() {
+        fail std.sys.io(std.sys.IoKind.Denied, label)
+    }
+    if raw_cmd_empty(cmd) {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    if std.os.target() is .Windows {
+        validate_raw_utf8_for_windows(cmd, label)?
+    }
+    try {
+        std.sys.spawn_io(command_of_raw(cmd), options)?
+    } catch {
+        e => fail std.sys.slot_spawn_error(e),
+    }
+}
+
 /// Spawns `cmd` for full-duplex streaming I/O according to `options` (honoring `cmd.cwd`,
 /// `cmd.env`, `cmd.timeout_ns`, and `cmd.raw_win_args`; `options.stdout` and `options.stderr`
 /// override `cmd`'s streams, supporting separate `Stream.Capture` pipes or `Stream.MergeStdout`).
@@ -760,7 +781,7 @@ pub fn std.sys.IoChild.abort(move c: std.sys.IoChild) needs { std.sys.Process } 
 }
 
 /// Returned by [[std.sys.IoChild.detach]] when clearing `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on a
-/// Windows grouped handle fails, returning the untouched linear `child` alongside the `error` so
+/// Windows handle fails, returning the untouched linear `child` alongside the `error` so
 /// the caller can call `abort`, `wait`, or retry without leaking the handle.
 pub struct std.sys.IoDetachError {
     pub child: std.sys.IoChild,
@@ -776,10 +797,10 @@ pub struct std.sys.IoDetachError {
 /// child; while the caller remains alive, an exited direct child stays a zombie unless reaped
 /// separately. On Windows, launch with `SpawnOptions.detached = true` so no kill-on-close Job Object
 /// is created for this handle (note the child still inherits any enclosing Job Object the launcher
-/// itself belongs to). For Windows handles spawned with `own_group = true` and `detached = false`,
-/// `detach` clears `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` using a stack-allocated buffer before
-/// touching any pipe or handle; if that call fails, `detach` returns `Err(IoDetachError)` with the
-/// untouched `IoChild` so nothing is leaked or closed.
+/// itself belongs to). For Windows handles spawned with `detached = false`, `detach` clears
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` using a stack-allocated buffer before touching any pipe or
+/// handle; if that call fails, `detach` returns `Err(IoDetachError)` with the untouched `IoChild`
+/// so nothing is leaked or closed.
 pub fn std.sys.IoChild.detach(move c: std.sys.IoChild) -> std.Result<u32, std.sys.IoDetachError> needs { std.sys.Process } {
     let owned: std.sys.IoChild = move c
     if std.os.target() is .Windows {

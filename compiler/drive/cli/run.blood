@@ -501,6 +501,7 @@ priv fn run_filtered_env(explicit_env: Option<Vec<str>>) -> Option<Vec<str>> nee
 /// Spawn `program` with `args` and `opts`, stripping all `BLOOD_PROFILE_*` environment entries.
 /// On Linux and macOS, forwards `SIGTERM` to the child and restores the prior disposition after
 /// reaping so `SIGTERM` never orphans the spawned binary and caller `defer` cleanups still run.
+/// On Windows, Ctrl+C and Ctrl+Break are left to the child, whose exit code is returned.
 priv fn run_child_with(
     program: str,
     args: Vec<str>,
@@ -508,22 +509,12 @@ priv fn run_child_with(
     opts: std.sys.SpawnOptions,
 ) -> std.sys.Exit needs { std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError } {
     let filtered_env = run_filtered_env(explicit_env)
-    if std.os.target() is .Windows | .Wasm {
-        if filtered_env is .Some(env) {
-            let cmd = std.sys.command(program)
-            for a in args { std.sys.arg(mut cmd, a) }
-            cmd.env = .Some(env)
-            let child = std.sys.spawn_io(cmd, opts)?
-            return std.sys.IoChild.wait(move child)?
-        }
-        let argv: Vec<std.bytes.Bytes> = Vec.with_capacity(args.len() + 1u64)
-        argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(program)))
-        for a in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
-        return std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), opts)?
-    }
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = filtered_env
+    if std.os.target() is .Windows | .Wasm {
+        return blood.drive_core.host_wait_foreground(std.sys.spawn_io(cmd, opts)?)?
+    }
     run_spawn_forwarding(cmd, opts)?
 }
 

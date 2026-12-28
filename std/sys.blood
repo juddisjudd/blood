@@ -262,16 +262,19 @@ pub enum std.sys.Stream {
     MergeStdout,
 }
 
-/// Options for streaming and inherited-stream child launches (`spawn_io`, `spawn_stdin_raw`,
-/// `spawn_stdout_raw`, `run_raw_inherit`). `spawn_io` supports `Stream.Capture`,
-/// `Stream.MergeStdout`, and `detached`; `Stream.Capture` and `detached` are forbidden on raw
-/// launches (failing `IoKind.Invalid`), and `spawn_stdout_raw` requires `stdout` to be
-/// `Stream.Inherit` as the placeholder for the owned pipe it creates.
+/// Options for streaming and inherited-stream child launches (`spawn_io`, `spawn_io_raw`,
+/// `spawn_stdin_raw`, `spawn_stdout_raw`, `run_raw_inherit`). `spawn_io` and `spawn_io_raw` support
+/// `Stream.Capture`, `Stream.MergeStdout`, and `detached`; `Stream.Capture` and `detached` are
+/// forbidden on the other launches (failing `IoKind.Invalid`), and `spawn_stdout_raw` requires
+/// `stdout` to be `Stream.Inherit` as the placeholder for the owned pipe it creates.
 @derive(std.Eq)
 pub struct std.sys.SpawnOptions {
     stdin: std.sys.StdinMode,
     stdout: std.sys.Stream,
     stderr: std.sys.Stream,
+    /// Puts the child in its own process group, so `abort` or a timeout also ends its descendants.
+    /// On Windows, a child that is not `detached` ends with the caller whether or not this is set;
+    /// with `own_group`, consuming the handle by any call but `detach` also ends its descendants.
     own_group: bool,
     reset_sigpipe: bool,
     /// Starts the child in a new session (`POSIX_SPAWN_SETSID` on POSIX;

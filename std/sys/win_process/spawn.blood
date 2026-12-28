@@ -579,8 +579,8 @@ priv fn winp_create_process_error(create_err: u32, program: str, cwd: str) -> st
 
 /// Spawns `cmd` suspended with an explicit resolved `lpApplicationName` (no CWD hijack, no
 /// `.bat`/`.cmd` implicit `cmd.exe`), a filtered+deduplicated `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`,
-/// a Win32 Job Object (with `KILL_ON_JOB_CLOSE` when `group == KillTree` and IOCP exit
-/// notifications under `job_key`), truncates non-append `Stream.File` targets and closes all
+/// a Win32 Job Object unless `group` is `Detached` (with `KILL_ON_JOB_CLOSE`, required for
+/// `KillTree` and best effort for `Ungrouped`, and IOCP exit notifications under `job_key`), truncates non-append `Stream.File` targets and closes all
 /// parent copies of child stdio handles before resuming the child thread, then closes `hThread`.
 priv fn winp_spawn_child(
     cmd: std.sys.Command,
@@ -892,16 +892,8 @@ priv fn winp_spawn_child(
         }
     } else {
         try {
-            if want_kill_tree {
-                // JOBOBJECT_EXTENDED_LIMIT_INFORMATION = 144 bytes, LimitFlags at offset 16.
-                let lim: u64 = winp_alloc_zeroed(WINP_JOB_EXT_SIZE)?
-                winp_store_u32_le(lim, WINP_JOB_EXT_OFF_LIMIT_FLAGS, WINP_JOB_LIMIT_KILL_ON_JOB_CLOSE)
-                let ok: i32 = winp_set_job_info(h_job, WINP_JOB_EXTENDED_LIMIT_INFO, lim, WINP_JOB_EXT_SIZE.to_u32())
-                let e_code: u32 = if ok == 0 { winp_get_last_error() } else { 0u32 }
-                std.rt.cell_free(lim)
-                if ok == 0 {
-                    fail std.sys.win_error_to_io(e_code, cmd.program)
-                }
+            if winp_set_job_kill_on_close(h_job, true) == 0 && want_kill_tree {
+                fail std.sys.win_error_to_io(winp_get_last_error(), cmd.program)
             }
             let assoc_ok: bool = false
             if iocp != 0u64 {

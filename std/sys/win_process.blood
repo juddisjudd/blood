@@ -13,10 +13,11 @@
 /// `CreateProcessW`. Batch script extensions (`.bat`, `.cmd`, including trailing-dot/space
 /// bypass forms) are rejected with `IoKind.Invalid` (CVE-2024-24576 / BatBadBut).
 ///
-/// Every child spawns `CREATE_SUSPENDED`, attaches to a Win32 Job Object (with
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` for grouped/owned runs and
+/// Every child that is not `detached` spawns `CREATE_SUSPENDED`, attaches to a Win32 Job Object
+/// (with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so the end of this process ends the child, and
 /// `JobObjectAssociateCompletionPortInformation` when supported), and resumes before closing
-/// `hThread`. When no pipes are in flight, waiters block directly on `h_process`
+/// `hThread`. Ungrouped children drop that limit once reaped or detached, so their own surviving
+/// children keep running. When no pipes are in flight, waiters block directly on `h_process`
 /// (`WaitForSingleObject`/`WaitForMultipleObjects`); when pipes are in flight, IOCP waits are
 /// bounded so a dropped job notification can never hang. All `OVERLAPPED` structs and I/O buffers
 /// live in pinned heap allocations (`std.rt.cell_alloc`) that outlive every in-flight operation —
@@ -490,10 +491,13 @@ priv fn winp_set_job_info(h_job: u64, info_class: u32, info_ptr: u64, info_len: 
     }
 }
 
-priv fn winp_clear_job_kill_on_close(h_job: u64) -> i32 {
+priv fn winp_set_job_kill_on_close(h_job: u64, enabled: bool) -> i32 {
     if !(std.os.target() is .Windows) { return 0 }
     if h_job == 0u64 { return 0 }
     let lim: WinJobExtLimitInfo = WinJobExtLimitInfo { words: [0u64; 18] }
+    if enabled {
+        lim.words[WINP_JOB_EXT_OFF_LIMIT_FLAGS / 8u64] = WINP_JOB_LIMIT_KILL_ON_JOB_CLOSE.to_u64()
+    }
     provide { WinProcSys } {
         WinProcSys.set_information_job_object_ext(h_job, WINP_JOB_EXTENDED_LIMIT_INFO, mut lim, WINP_JOB_EXT_SIZE.to_u32())
     }

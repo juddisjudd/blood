@@ -14,8 +14,9 @@ priv fn PipeJobEnd.stop_handle(h: u64) {
 }
 
 /// Starts a 30s `waitfor.exe` grandchild (exits 1 on timeout, 0 on `KILL_ON_JOB_CLOSE`), holds `$p`
-/// until stdin EOF to prevent PID reuse before `OpenProcess`, polls, and consumes via `end`.
-priv fn PipeJobEnd.verify(end: PipeJobEnd, poll: PipeJobPoll)
+/// until stdin EOF to prevent PID reuse before `OpenProcess`, polls, and consumes via `end`. Only
+/// an `own_group` child may end the grandchild.
+priv fn PipeJobEnd.verify(end: PipeJobEnd, poll: PipeJobPoll, own_group: bool)
     needs { std.os.Libc, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let script = r#"$e = Join-Path ([Environment]::SystemDirectory) 'waitfor.exe'
 $a = '/t 30 BloodPipeJob' + [guid]::NewGuid().ToString('N')
@@ -25,7 +26,9 @@ $s.CreateNoWindow = $true; $p = [Diagnostics.Process]::Start($s)
 [GC]::KeepAlive($p)"#
     let cmd = std.sys.command("${win_sysroot()}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
     for a in ["-NoProfile", "-NonInteractive", "-Command", script] { std.sys.arg(mut cmd, a) }
-    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = own_group
+    let c = std.sys.spawn_io(cmd, opts)?
     let ok = std.sys.Exit.Code { code: 0 }
     let (gc_h, h_job_after): (u64, u64) = (0, 0)
     let (held, repeats_ok) = (false, false)
@@ -72,8 +75,9 @@ $s.CreateNoWindow = $true; $p = [Diagnostics.Process]::Start($s)
         .Wait => { end_exit = c.wait()? },
         .Close => { end_exit = c.close()?.status },
     }
+    let survives = !own_group || end is .Detach
     // Observe and stop `gc_h` before asserting so a trap cannot leave a grandchild running.
-    let after_wait = winp_wait_single(gc_h, if end is .Detach { 200 } else { 5000 })
+    let after_wait = winp_wait_single(gc_h, if survives { 200 } else { 5000 })
     let gc_code: u32 = 0
     let gc_exit_ok = after_wait == WINP_WAIT_OBJECT_0
         && winp_get_exit_code_process(gc_h, mut gc_code) != 0
@@ -86,11 +90,11 @@ $s.CreateNoWindow = $true; $p = [Diagnostics.Process]::Start($s)
     assert after.active
     assert pid_after == 0
     assert repeats_ok
-    if end is .Detach {
-        assert detached_pid == 0
+    if end is .Detach { assert detached_pid == 0 }
+    if end is .Wait | .Close { assert end_exit == ok }
+    if survives {
         assert after_wait == WINP_WAIT_TIMEOUT
     } else {
-        if !(end is .Abort) { assert end_exit == ok }
         assert after_wait == WINP_WAIT_OBJECT_0
         assert gc_exit_ok
         // Wait/Close do not call TerminateJobObject; exit 0 (not 1) proves KILL_ON_JOB_CLOSE.
@@ -101,10 +105,70 @@ $s.CreateNoWindow = $true; $p = [Diagnostics.Process]::Start($s)
 test "Windows IoChild try_wait and wait_within keep surviving grandchildren alive until exit" {
     if !(std.os.target() is .Windows) { return }
     provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemProcess } {
-        PipeJobEnd.verify(.Detach, .TryWait)?
-        PipeJobEnd.verify(.Abort, .WaitWithin)?
-        PipeJobEnd.verify(.Wait, .TryWait)?
-        PipeJobEnd.verify(.Close, .WaitWithin)?
+        PipeJobEnd.verify(.Detach, .TryWait, true)?
+        PipeJobEnd.verify(.Abort, .WaitWithin, true)?
+        PipeJobEnd.verify(.Wait, .TryWait, true)?
+        PipeJobEnd.verify(.Close, .WaitWithin, true)?
+    }
+}
+
+test "Windows ungrouped IoChild leaves surviving grandchildren running after every exit path" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemProcess } {
+        PipeJobEnd.verify(.Detach, .WaitWithin, false)?
+        PipeJobEnd.verify(.Abort, .TryWait, false)?
+        PipeJobEnd.verify(.Wait, .WaitWithin, false)?
+        PipeJobEnd.verify(.Close, .TryWait, false)?
+    }
+}
+
+priv fn ungrouped_quiet_opts() -> std.sys.SpawnOptions {
+    std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true,
+    }
+}
+
+/// Arguments for a 30s `waitfor.exe` on a signal name no other process uses.
+priv fn sleeper_argv(tag: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    let signal = "Blood$tag${std.sys.Process.pid()}T${std.rt.monotonic_ns()}"
+    ["${win_sysroot()}\\System32\\waitfor.exe", "/t", "30", signal]
+}
+
+test "Windows ungrouped child ends when its parent's job handle closes" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        let argv = sleeper_argv("JobClose")
+        let cmd = std.sys.command(argv[0])
+        for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let wp = win_spawn_io(cmd, ungrouped_quiet_opts())?
+        let before = winp_wait_single(wp.child.h_process, 200)
+        // Windows closes this handle itself when the parent process ends for any reason.
+        winp_close_handle(wp.child.h_job)
+        wp.child.h_job = 0
+        let after = winp_wait_single(wp.child.h_process, 5000)
+        win_pipe_abort(mut wp)
+        assert before == WINP_WAIT_TIMEOUT
+        assert after == WINP_WAIT_OBJECT_0
+    }
+}
+
+test "Windows detach keeps a running ungrouped spawn_io_raw child alive" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let argv: Vec<std.bytes.Bytes> = Vec.new()
+        for a in sleeper_argv("JobDetach") { argv.push(raw_bytes_of_str(a)) }
+        let c = std.sys.spawn_io_raw(std.sys.RawCommand.new(move argv), ungrouped_quiet_opts())?
+        let pid = c.pid()
+        let h = winp_open_process(WINP_SYNCHRONIZE | WINP_PROCESS_TERMINATE, pid)
+        errdefer PipeJobEnd.stop_handle(h)
+        let detached = io_test_detach_ok(move c)?
+        let after = winp_wait_single(h, 500)
+        PipeJobEnd.stop_handle(h)
+        assert h != 0
+        assert detached == pid
+        assert after == WINP_WAIT_TIMEOUT
     }
 }
 

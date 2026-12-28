@@ -465,6 +465,16 @@ test "host_exec_replace delivers explicit env without mutating parent environ" {
     }
 }
 
+test "host_exec_replace on Windows passes explicit env and returns the child's exit code" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.os.Libc, std.sys.SystemEnv } {
+        let shell = std.sys.Env.var("COMSPEC") ?? "C:\\Windows\\System32\\cmd.exe"
+        let child_env = std.sys.EnvMap.from_in(.AsciiFold, [("BLOOD_TC_EXIT", "7")])?
+        assert host_exec_replace(shell, ["/d", "/c", "exit", "%BLOOD_TC_EXIT%"], child_env) == 7u8
+        assert host_exec_replace("C:\\nonexistent-blood-toolchain-bin.exe", [], std.sys.EnvMap.empty()) == 127u8
+    }
+}
+
 test "toolchain_bin_path normalizes roots and keeps Windows verbatim literal slashes" {
     let suffix = if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" }
     assert toolchain_bin_path("/opt/blood/.", "0.1.0") == "/opt/blood/toolchains/v0.1.0/$suffix"

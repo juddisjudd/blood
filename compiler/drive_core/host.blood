@@ -213,6 +213,23 @@ pub fn host_unsetenv(name: str) needs { std.os.Libc } {
     }
 }
 
+/// Wait for a foreground `child`. On Windows, Ctrl+C, Ctrl+Break, and closing the console reach every
+/// attached process, so watch them here and let the child decide how to end. The watch starts after
+/// the spawn because it clears an inherited Ctrl+C ignore that the child must keep.
+pub fn host_wait_foreground(move child: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.sys.IoChild.wait(move child)? }
+    provide { std.sys.Signals.Live } {
+        let watcher = (try std.sys.Signals.open([.Int, .Quit, .Term, .Hup])).ok()
+        defer {
+            match move watcher {
+                .Some(w) => std.sys.Signals.close(move w) ?? ()
+                .None => ()
+            }
+        }
+        std.sys.IoChild.wait(move child)?
+    }
+}
+
 /// Replace the current process with `path` (passed `args`, with `path` as `argv[0]`) on POSIX,
 /// passing `env` via `execve(2)` without mutating the parent environment, or spawn inheriting
 /// stdin/stdout/stderr with `RawCommand.env` set and forward the exit code on Windows.
@@ -233,7 +250,7 @@ pub fn host_exec_replace(path: str, args: Vec<str>, env: std.sys.EnvMap) -> u8 n
             try {
                 let raw = std.sys.RawCommand.new(move raw_argv)
                 raw.env = std.Option.Some(env.clone())
-                let status = std.sys.run_raw_inherit(raw, opts)?
+                let status = host_wait_foreground(std.sys.spawn_io_raw(raw, opts)?)?
                 let code = exit_code(status)
                 if code > 255u32 { 255u8 } else { code.to_u8() }
             } catch {

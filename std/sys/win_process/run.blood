@@ -281,6 +281,14 @@ priv fn winp_kill_child_tree(mut c: WinChild) {
     }
 }
 
+/// Closes `c.h_job`. An ungrouped child's surviving descendants keep running, as on POSIX.
+priv fn winp_release_job(mut c: WinChild) {
+    if c.h_job == 0u64 { return }
+    if !c.grouped { let _ = winp_set_job_kill_on_close(c.h_job, false) }
+    winp_close_handle(c.h_job)
+    c.h_job = 0u64
+}
+
 /// Computes remaining budget in milliseconds for `GetQueuedCompletionStatusEx`, or `None` when
 /// no timeout is set; returns `Some(0u32)` if the budget is already spent.
 priv fn winp_budget_wait_ms(budget: std.sys.RunBudget) -> Option<u32> {
@@ -301,10 +309,7 @@ priv fn winp_budget_wait_ms(budget: std.sys.RunBudget) -> Option<u32> {
 /// `win_pipe_try_wait`, closes any retained `c.h_job` and returns the cached exit status.
 priv fn winp_reap_child_handles_bounded(mut c: WinChild, wait_ms: u32) -> Option<std.sys.Exit> {
     if c.reaped {
-        if c.h_job != 0 {
-            winp_close_handle(c.h_job)
-            c.h_job = 0
-        }
+        winp_release_job(mut c)
         return .Some(c.exit)
     }
     let result: Option<std.sys.Exit> = if c.h_process != 0u64 {
@@ -322,10 +327,7 @@ priv fn winp_reap_child_handles_bounded(mut c: WinChild, wait_ms: u32) -> Option
     } else {
         Option.Some(std.sys.Exit.Unknown)
     }
-    if c.h_job != 0u64 {
-        winp_close_handle(c.h_job)
-        c.h_job = 0u64
-    }
+    winp_release_job(mut c)
     c.reaped = true
     c.exit_pending = false
     c.exit = match result {
