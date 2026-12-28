@@ -2252,8 +2252,17 @@ test "asan_nocache_flag leaves no pending dlerror when the ASan runtime is absen
             let _ = asan_nocache_flag()
             assert std.rt.RtSys.dlerror() == 0u64
         }
-    } else {
-        assert asan_nocache_flag() == 0u64
+    }
+    let flag = asan_nocache_flag()
+    assert flag == 0 || flag == (CACHE_NOCACHE_ON | SAN_LATCH_ASAN.to_u64())
+}
+
+@target(os: "windows")
+test "asan_nocache_flag keeps the thread's last error on Windows" {
+    provide { WinKernelSys } {
+        WinKernelSys.set_last_error(1234)
+        let _ = asan_nocache_flag()
+        assert WinKernelSys.get_last_error() == 1234
     }
 }
 

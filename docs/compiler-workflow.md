@@ -82,8 +82,7 @@ blood load --stage-only .
 | `--emit ir` | LLVM IR and a script that builds it with Clang alone |
 | `--target TRIPLE` | Build for another platform ([supported targets](targets.md)) |
 
-On Linux and macOS, a program that runs with ASan skips the runtime's cache of freed blocks, so a read of a
-freed block is reported. You don't need `BLOOD_RT_NOCACHE=1`, and `BLOOD_RT_NOCACHE=0` doesn't turn the
+A program that runs with ASan skips the runtime's cache of freed blocks, so a read of a freed block is reported. You don't need `BLOOD_RT_NOCACHE=1`, and `BLOOD_RT_NOCACHE=0` doesn't turn the
 cache back on. `blood test --tsan` sets the switch for you; set it yourself to run a `--tsan` build.
 
 On Windows, `--asan` puts Clang's `clang_rt.asan_dynamic-*.dll` beside the output. Ship it with the program, which

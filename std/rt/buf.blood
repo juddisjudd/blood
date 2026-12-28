@@ -1476,16 +1476,34 @@ priv fn host_multi_threaded() -> bool {
     }
 }
 
+/// Whether Clang's ASan runtime DLL is loaded in this process. A miss sets the thread's last error, and
+/// this can run inside any allocation, so the caller's value is put back.
+@cold
+@overflow(trap)
+priv fn win_asan_loaded() -> bool {
+    if std.os.target_os() != 2u8 { return false }
+    provide { WinKernelSys } {
+        let saved = WinKernelSys.get_last_error()
+        let loaded = win_opt_ptr_raw(WinKernelSys.get_module_handle_a("clang_rt.asan_dynamic-x86_64.dll")) != 0
+            || win_opt_ptr_raw(WinKernelSys.get_module_handle_a("clang_rt.asan_dynamic-aarch64.dll")) != 0
+        WinKernelSys.set_last_error(saved)
+        loaded
+    }
+}
+
 /// `CACHE_NOCACHE_ON | SAN_LATCH_ASAN` when AddressSanitizer's runtime is loaded, else `0`. ASan
 /// learns of a free only when the block reaches the host's `free`, so an `--asan` image skips the
 /// cache without `BLOOD_RT_NOCACHE=1`. Asked by symbol because the pinned seed compiles this file
 /// too, and before `ROOT_SAN_ONCE` is claimed, so no thread parks on the latch while `dlsym` waits for
 /// the loader's lock. A plain build misses, so the miss is cleared from `dlerror` before host code
-/// can mistake it for its own. Linux and macOS only.
+/// can mistake it for its own. Windows asks by module name in [[win_asan_loaded]]; WebAssembly has no ASan.
 @cold
 @overflow(trap)
 priv fn asan_nocache_flag() -> u64 {
-    if std.os.target_os() >= 2u8 { return 0u64 }
+    if std.os.target_os() == 3u8 { return 0u64 }
+    if std.os.target_os() == 2u8 {
+        return if win_asan_loaded() { CACHE_NOCACHE_ON | SAN_LATCH_ASAN.to_u64() } else { 0u64 }
+    }
     let rtld: u64 = if std.os.linux() { LINUX_RTLD_DEFAULT } else { DARWIN_RTLD_DEFAULT };
     if rt_dlsym_optional(rtld, "__asan_init") != 0 {
         return CACHE_NOCACHE_ON | SAN_LATCH_ASAN.to_u64()
@@ -1745,7 +1763,7 @@ pub fn rt_nocache_enabled() -> bool {
 @inline
 @overflow(trap)
 pub fn rt_asan_enabled() -> bool {
-    if std.os.target_os() >= 2 { return false }
+    if std.os.target_os() == 3 { return false }
     if (rt_sanitize_flags() & CACHE_NOCACHE_ON) == 0 { return false }
     (std.rt.atomic_load_at<u32>(root_at(ROOT_SAN_ONCE), .Acquire) & SAN_LATCH_ASAN) != 0
 }
