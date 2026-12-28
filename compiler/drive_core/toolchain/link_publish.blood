@@ -165,7 +165,8 @@ priv fn link_publish_sidecar_file(sc: StagedSidecar) -> Option<i32> needs { std.
 /// It lives in the user's temp directory ([[link_acquire_publish_lock]]), so the output directory
 /// receives the binary and its sidecars and nothing else. Under the lock, renames the staged
 /// binary onto `out_path` first, so a failed binary rename leaves the existing binary and every
-/// sidecar intact. It then publishes or retires each sidecar in order without short-circuiting:
+/// sidecar intact and fails `LinkFault.Replace` naming `out_path` (or `ENOENT` when an input to
+/// the rename is missing). It then publishes or retires each sidecar in order without short-circuiting:
 /// `.state-abi.json` first (minimizing the window where unlocked readers observe the new binary
 /// with an old hot-state ABI hash), then the managed Windows `.pdb` (published when `keep_syms`
 /// and its stage is present, otherwise unlinked), then a DLL `.lib` (published when present,
@@ -398,15 +399,23 @@ priv fn link_publish_staged_wait_with(out_path: str, staged_tmp: str, sidecars: 
     let error: Option<PublishError> = try {
         let state_out = "${out_path}.state-abi.json"
         let dsym_active = sidecars.retire_dsym || sidecars.dsym_stage is .Some(_)
-        match sidecars.header {
-            .Some(hdr) => {
-                let sidecar_outs: Vec<str> = [state_out.clone()]
-                if sidecars.pdb is .Some(pdb) { sidecar_outs.push(pdb.out.clone()) }
-                if sidecars.implib is .Some(imp) { sidecar_outs.push(imp.out.clone()) }
-                if dsym_active { sidecar_outs.push("${out_path}.dSYM") }
-                link_publish_primary_and_header(out_path, staged_tmp, hdr, sidecar_outs.view_of())?
+        try {
+            match sidecars.header {
+                .Some(hdr) => {
+                    let sidecar_outs: Vec<str> = [state_out.clone()]
+                    if sidecars.pdb is .Some(pdb) { sidecar_outs.push(pdb.out.clone()) }
+                    if sidecars.implib is .Some(imp) { sidecar_outs.push(imp.out.clone()) }
+                    if dsym_active { sidecar_outs.push("${out_path}.dSYM") }
+                    link_publish_primary_and_header(out_path, staged_tmp, hdr, sidecar_outs.view_of())?
+                }
+                .None => std.os.rename(staged_tmp, out_path)?
             }
-            .None => std.os.rename(staged_tmp, out_path)?
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT { fail std.os.Errno { code } }
+                fail LinkFault.Replace { path: out_path.clone(), code }
+            }
+            _ => ?
         }
         let first_err: Option<i32> = Option.None
         let state_err = link_replace_or_retire_file(sidecars.state_stage, state_out)
@@ -459,6 +468,7 @@ priv fn link_publish_staged_wait_with(out_path: str, staged_tmp: str, sidecars: 
         std.os.Errno { code } => .Some(.Errno(code))
         LinkFault.Cc { at, exit, stderr } => .Some(.Fault(LinkFault.Cc { at, exit, stderr }))
         LinkFault.Spawn { at, path } => .Some(.Fault(LinkFault.Spawn { at, path }))
+        LinkFault.Replace { path, code } => .Some(.Fault(LinkFault.Replace { path, code }))
     }
     match move error {
         .Some(.Fault(fault)) => {

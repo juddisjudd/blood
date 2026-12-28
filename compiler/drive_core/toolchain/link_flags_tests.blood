@@ -53,7 +53,7 @@ test "link publication lock contention preserves the old pair and leaves staged 
         let error = try {
             link_publish(LinkPlan { objects: [], out_path: out.clone(), target: host_target(), state_abi: Option.Some(compiler.StateAbiHash { a: 1, b: 2, c: 3, d: 4 }) }, scratch)?
             0i32
-        } catch { std.os.Errno { code } => code, LinkFault.Cc { .. } | LinkFault.Spawn { .. } => -1i32 }
+        } catch { std.os.Errno { code } => code, LinkFault.Cc { .. } | LinkFault.Spawn { .. } | LinkFault.Replace { .. } => -1i32 }
         std.os.close(move lock)?
         assert error == std.os.EAGAIN
         assert link_publication_text(out)? == "old"
@@ -83,6 +83,67 @@ test "link publication refuses a sidecar unlink error and releases its lock" {
         let lock = link_acquire_publish_lock(out.clone())?
         std.os.close(move lock)?
         link_unlink_publish_lock(out.clone())
+    }
+}
+
+priv fn link_replace_refusal(out: str, staged: str, sidecars: PublishSidecars) -> (str, i32) needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
+    try {
+        link_publish_staged(out, staged, sidecars)?
+        ("", 0)
+    } catch {
+        LinkFault.Replace { path, code } => (path, code)
+        _ => ?
+    }
+}
+
+test "link publication names the output it could not replace" {
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("link-flags")?
+        defer { std.os.remove_all(dir) ?? () }
+        let out = "$dir/app"
+        defer { link_unlink_publish_lock(out) }
+        let staged = "$dir/app.tmp"
+        let staged_hdr = "$dir/app.h.tmp"
+        std.os.mkdir_all("$out/keep")?
+        write_rsp(staged, "new")?
+        write_rsp(staged_hdr, "hdr")?
+        let (path, code) = link_replace_refusal(out, staged, PublishSidecars {})?
+        assert path == out && code == std.os.EISDIR
+        let (hdr_path, hdr_code) = link_replace_refusal(out, staged, PublishSidecars {
+            header: .Some(StagedSidecar { tmp: staged_hdr, out: "$dir/app.h" }),
+        })?
+        assert hdr_path == out && hdr_code == std.os.EISDIR
+        assert std.os.exists("$out/keep")? && link_publication_text(staged)? == "new"
+    }
+}
+
+test "link publication names a Windows program that is still running, then replaces it" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = scratch_work_dir("link-flags")?
+        defer { std.os.remove_all(dir) ?? () }
+        let out = "$dir/app.exe"
+        defer { link_unlink_publish_lock(out) }
+        let staged = "$dir/app.tmp"
+        let _ = std.sys.Fs.copy_file_with("${env_text("SystemRoot")}\\System32\\ping.exe", out, std.sys.CopyOptions {})?
+        write_rsp(staged, "new")?
+        let argv: Vec<std.bytes.Bytes> = []
+        for word in [out.clone(), "-n", "60", "127.0.0.1"] {
+            let one = std.bytes.Bytes.with_capacity(word.len())
+            one.push_str(word)
+            argv.push(move one)
+        }
+        let (path, code) = {
+            let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions {
+                stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true,
+            })?
+            defer std.sys.ReadPipeChild.abort(move child)
+            link_replace_refusal(out, staged, PublishSidecars {})?
+        }
+        assert path == out && code == std.os.EACCES
+        assert link_publication_text(staged)? == "new"
+        link_publish_staged(out, staged, PublishSidecars {})?
+        assert link_publication_text(out)? == "new"
     }
 }
 

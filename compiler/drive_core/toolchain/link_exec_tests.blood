@@ -512,7 +512,7 @@ test "drive test_runner: two publications of one output serialize on the temp lo
         let lock_code: i32 = try {
             link_publish(LinkPlan { objects: [], out_path: out.clone(), target: host }, scratch.clone())?
             0
-        } catch { std.os.Errno { code } => code, LinkFault.Cc { .. } | LinkFault.Spawn { .. } => -1 }
+        } catch { std.os.Errno { code } => code, LinkFault.Cc { .. } | LinkFault.Spawn { .. } | LinkFault.Replace { .. } => -1 }
         std.os.close(move held)?
         assert lock_code == std.os.EAGAIN
         let kept = std.bytes.Bytes.new()
@@ -705,7 +705,7 @@ priv fn link_test_nonce_errno(plan: LinkPlan, pid: i32, nonce: u64) -> i32 needs
         0
     } catch {
         std.os.Errno { code } => code
-        LinkFault.Cc { .. } | LinkFault.Spawn { .. } => -1
+        LinkFault.Cc { .. } | LinkFault.Spawn { .. } | LinkFault.Replace { .. } => -1
     }
 }
 
@@ -717,6 +717,7 @@ priv fn link_test_archive_outcome(plan: LinkPlan, scratch: LinkScratch) -> i32 n
         std.os.Errno { code } => code
         LinkFault.Cc { .. } => -1
         LinkFault.Spawn { .. } => -2
+        LinkFault.Replace { .. } => -3
     }
 }
 
@@ -1497,7 +1498,7 @@ test "drive test_runner: run_link_command forwards exit-0 linker stderr verbatim
                         assert exit == 1u32
                         assert stderr.contains("boom")
                     }
-                    LinkFault.Spawn { .. } => assert false
+                    LinkFault.Spawn { .. } | LinkFault.Replace { .. } => assert false
                 }
             }
             Option.None => assert false
@@ -1536,7 +1537,7 @@ test "drive test_runner: link_run_tool forwards exit-0 stderr to stderr and neve
                         assert exit == 1u32
                         assert stderr.contains("boom")
                     }
-                    LinkFault.Spawn { .. } => assert false
+                    LinkFault.Spawn { .. } | LinkFault.Replace { .. } => assert false
                 }
             }
             Option.None => assert false

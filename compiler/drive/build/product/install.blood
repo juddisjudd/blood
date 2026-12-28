@@ -62,6 +62,7 @@ fn build_link_run(
         blood.emit.NativeFault.Io { op, code, path } => fail HostRefusal { text: "$head\n${blood.emit.io_fault_text(op, code, path)}" }
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => fail HostRefusal { text: "$head\n$at: exited $exit\n${std.text.trim(stderr)}" }
         blood.drive_core.LinkFault.Spawn { at, path } => fail HostRefusal { text: "$head\n$at: could not start $path" }
+        blood.drive_core.LinkFault.Replace { path, code } => fail HostRefusal { text: "$head\n$path: ${blood.emit.replace_output_text(code, std.os.target())}" }
         std.os.Errno { code } => fail HostRefusal { text: "$head\nerrno $code" }
         NotFound { .. } => fail HostRefusal { text: "$head\na native input is missing" }
         blood.drive_core.IoFailed { path, code } => fail HostRefusal { text: "$head\n$path: errno $code" }
@@ -290,6 +291,7 @@ priv fn build_product_link_apple_dsym(
         std.os.Errno { code } => fail HostRefusal { text: "$head\nerrno $code" }
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => fail HostRefusal { text: "$head\n$at: exited $exit\n${std.text.trim(stderr)}" }
         blood.drive_core.LinkFault.Spawn { at, path } => fail HostRefusal { text: "$head\n$at: could not start $path" }
+        blood.drive_core.LinkFault.Replace { path, code } => fail HostRefusal { text: "$head\n$path: ${blood.emit.replace_output_text(code, std.os.target())}" }
     }
     (final_output, compiled, spawned)
 }

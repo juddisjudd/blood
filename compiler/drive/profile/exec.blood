@@ -90,6 +90,7 @@ priv fn prof_k2_link(
         blood.emit.NativeFault.Io { op, code, path } => Option.Some(prof_k2_native_fault(blood.emit.NativeFault.Io { op, code, path }, fmt))
         blood.drive_core.LinkFault.Spawn { at, path } => Option.Some(prof_k2_link_fault(blood.drive_core.LinkFault.Spawn { at, path }, fmt))
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => Option.Some(prof_k2_link_fault(blood.drive_core.LinkFault.Cc { at, exit, stderr }, fmt))
+        blood.drive_core.LinkFault.Replace { path, code } => Option.Some(prof_k2_link_fault(blood.drive_core.LinkFault.Replace { path, code }, fmt))
         NotFound {} => Option.Some(prof_k2_fault_error("link_failed", blood.emit.native_io_fault("native objects", "a package's native source is missing", blood.Code.Emit), fmt))
         blood.drive_core.IoFailed { path, code } => .Some(prof_k2_fault_error("link_failed", blood.emit.native_io_fault(path, blood.drive_core.io_code_text("", code), .StoreError), fmt))
         std.os.Errno { code } => .Some(prof_k2_fault_error("link_failed", blood.emit.native_io_fault(entry, blood.drive_core.io_code_text("", code), .Emit), fmt))

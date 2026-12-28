@@ -865,6 +865,7 @@ priv fn link_test_package_with_mode(
     } catch {
         blood.drive_core.LinkFault.Spawn { at, path } => fail link_fault_to_fault(.Spawn { at, path })
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => fail link_fault_to_fault(.Cc { at, exit, stderr })
+        blood.drive_core.LinkFault.Replace { path, code } => fail link_fault_to_fault(.Replace { path, code })
         NativeFault.Spawn { at, path } => fail native_fault_to_fault(.Spawn { at, path })
         NativeFault.Cc { at, exit, stderr } => fail native_fault_to_fault(.Cc { at, exit, stderr })
         NativeFault.Io { op, code, path } => fail native_fault_to_fault(.Io { op, code, path })

@@ -8140,7 +8140,7 @@ test "link_package uses the shared ThinLTO cache policy while flocked and falls 
             true
         } catch {
             std.os.Errno { .. } => false,
-            blood.drive_core.LinkFault.Spawn { .. } | blood.drive_core.LinkFault.Cc { .. } => false,
+            blood.drive_core.LinkFault.Spawn { .. } | blood.drive_core.LinkFault.Cc { .. } | blood.drive_core.LinkFault.Replace { .. } => false,
             NativeFault.Spawn { .. } | NativeFault.Cc { .. } | NativeFault.Io { .. } => false,
             std.NotFound { .. } => false,
             blood.drive_core.IoFailed { .. } => false,
@@ -8192,7 +8192,7 @@ test "link_package uses the shared ThinLTO cache policy while flocked and falls 
             true
         } catch {
             std.os.Errno { .. } => false,
-            blood.drive_core.LinkFault.Spawn { .. } | blood.drive_core.LinkFault.Cc { .. } => false,
+            blood.drive_core.LinkFault.Spawn { .. } | blood.drive_core.LinkFault.Cc { .. } | blood.drive_core.LinkFault.Replace { .. } => false,
             NativeFault.Spawn { .. } | NativeFault.Cc { .. } | NativeFault.Io { .. } => false,
             std.NotFound { .. } => false,
             blood.drive_core.IoFailed { .. } => false,
@@ -8207,7 +8207,7 @@ test "link_package uses the shared ThinLTO cache policy while flocked and falls 
             true
         } catch {
             std.os.Errno { .. } => false,
-            blood.drive_core.LinkFault.Spawn { .. } | blood.drive_core.LinkFault.Cc { .. } => false,
+            blood.drive_core.LinkFault.Spawn { .. } | blood.drive_core.LinkFault.Cc { .. } | blood.drive_core.LinkFault.Replace { .. } => false,
             NativeFault.Spawn { .. } | NativeFault.Cc { .. } | NativeFault.Io { .. } => false,
             std.NotFound { .. } => false,
             blood.drive_core.IoFailed { .. } => false,

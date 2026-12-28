@@ -37,6 +37,7 @@ priv fn elf_test_outcome(plan: LinkPlan, cc_path: str, scratch: LinkScratch) -> 
         std.os.Errno { code } => code
         LinkFault.Cc { .. } => -1
         LinkFault.Spawn { .. } => -2
+        LinkFault.Replace { .. } => -3
     }
 }
 

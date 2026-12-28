@@ -457,6 +457,7 @@ priv fn deplib_reject_err(plan: LinkPlan, inputs: LinkInputs, mut disk: Disk, re
     } catch {
         LinkFault.Cc { stderr, .. } => stderr
         LinkFault.Spawn { at, path } => "spawn:${at}:${path}"
+        LinkFault.Replace { path, code } => "replace:${path}:${code}"
     }
 }
 

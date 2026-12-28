@@ -22,6 +22,16 @@ test "emit and native I/O faults render the failing path once" {
     assert store == "[load] rejected store_error: store I/O errno $n (No such file or directory) (/w/store/x)"
 }
 
+test "a blocked output names its path and suggests stopping the program only on Windows" {
+    let n = std.os.EACCES
+    let plain = "could not replace the output: I/O errno $n (Permission denied)"
+    assert replace_output_text(n, .Linux) == plain
+    assert replace_output_text(n, .Windows) == "$plain; if it is still running, stop it and build again"
+    assert !replace_output_text(std.os.EISDIR, .Windows).contains("running")
+    let fault = blood.diag.render_fault(link_fault_to_fault(.Replace { path: "/w/app", code: std.os.EISDIR }), .Compact)
+    assert fault.contains("could not replace the output") && fault.contains("(/w/app)")
+}
+
 test "emit_fault_to_fault attaches spawn_failure_hint once for compiler identity CcSpawn only" {
     let f = emit_fault_to_fault(EmitFault.CcSpawn { at: "compiler identity", path: "/opt/custom/my-clang-19" }, "app.main")
     let tty = blood.diag.render_fault(f, .Tty)

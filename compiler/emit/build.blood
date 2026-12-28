@@ -25,6 +25,13 @@ pub fn io_fault_text(op: IoOp, code: i32, path: str) -> str {
     "${io_errno_text(code)}: $verb $path"
 }
 
+/// Explain why a finished link could not replace its output on host `os`. Windows refuses to
+/// replace a running program and reports the same errno as for a missing permission.
+pub fn replace_output_text(code: i32, os: std.os.Os) -> str {
+    let hint = if os is .Windows && code == std.os.EACCES { "; if it is still running, stop it and build again" } else { "" }
+    "could not replace the output: ${io_errno_text(code)}$hint"
+}
+
 /// Convert an \`EmitFault\` into a structured \`Fault\` for unified reporting.
 pub fn emit_fault_to_fault(err: EmitFault, fallback_item: str) -> blood.drive_core.Fault {
     match err {
@@ -191,6 +198,7 @@ pub fn link_fault_to_fault(err: blood.drive_core.LinkFault) -> blood.drive_core.
     match err {
         blood.drive_core.LinkFault.Spawn { at, path } => blood.drive_core.build_fault_word(blood.drive_core.Stage.Lower, at, "could not start $path", blood.Code.Emit)
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => blood.drive_core.build_fault_word(blood.drive_core.Stage.Lower, at, "link exit $exit: $stderr", blood.Code.Emit)
+        blood.drive_core.LinkFault.Replace { path, code } => blood.drive_core.build_fault_word(blood.drive_core.Stage.Lower, path, replace_output_text(code, std.os.target()), blood.Code.Emit)
     }
 }
 

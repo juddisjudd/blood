@@ -2,8 +2,9 @@
 /// or the compiler driver, then sign and publish only a successful result.
 namespace blood.drive_core;
 
-/// Why a link refused: cc could not be started, or ran and answered nonzero.
-pub enum LinkFault { Spawn { at: str, path: str }, Cc { at: str, exit: u32, stderr: str } }
+/// Why a link refused: cc could not be started, ran and answered nonzero, or its finished image
+/// could not replace the output at `path`.
+pub enum LinkFault { Spawn { at: str, path: str }, Cc { at: str, exit: u32, stderr: str }, Replace { path: str, code: i32 } }
 
 /// One finished link: the binary, object count, cost, and any non-fatal warnings.
 pub struct LinkReceipt {
@@ -434,6 +435,7 @@ priv fn link_run_tool(
                 exit,
                 stderr: link_decorate_cc_stderr(cmd.program, cc_target, move stderr),
             }
+            _ => ?
         }
     }
     if stderr_has_stack_frame_overflow(stderr) {
