@@ -1236,13 +1236,44 @@ priv fn np_push_env_sdk_include_dirs(mut out: Vec<str>, mut memo: NativeProbeMem
     }
 }
 
+/// Push the header directories that belong to the MSVC and UCRT library directories in `lib_dirs`:
+/// `<tools>/include` for `<tools>/lib/<arch>`, and `<kit>/Include/<version>` for
+/// `<kit>/Lib/<version>/ucrt/<arch>`.
+priv fn np_push_win_lib_headers(mut out: Vec<str>, mut memo: NativeProbeMemo, lib_dirs: Vec<str>) needs { std.os.Libc } {
+    for raw in lib_dirs {
+        let dir = np_clean_dir_slashes(blood.drive_core.path_to_slashes(raw))
+        let base = blood.drive_core.path_parent_dir(blood.drive_core.path_parent_dir(dir))
+        if base == "" { continue }
+        if (try std.os.exists("$base/include/vcruntime.h")).ok() ?? false {
+            np_push_abs_sys_dir(mut out, mut memo, "$base/include")
+            np_push_abs_sys_dir(mut out, mut memo, "$base/atlmfc/include")
+        }
+        let kit = blood.drive_core.path_parent_dir(blood.drive_core.path_parent_dir(base))
+        let headers = "$kit/Include/${blood.drive_core.path_basename(base)}"
+        if (try std.os.exists("$headers/ucrt/corecrt.h")).ok() ?? false {
+            np_push_abs_sys_dir(mut out, mut memo, headers)
+        }
+    }
+}
+
+/// The library directories the Windows link uses: those in `LIB`, else those Clang finds itself.
+priv fn np_win_lib_dirs(plan: NativePlan) -> Vec<str> needs { std.os.Libc } {
+    let from_env = blood.drive_core.split_path_list(blood.drive_core.cc_env_text("LIB"), .Windows)
+    if from_env.len() > 0 { return from_env }
+    let target = cc_target_resolved(np_plan_target_triple(plan)) ?? return []
+    let found = blood.drive_core.discover_win_lld_toolchain_cached(emit_toolchain_cache_dir(), plan.cc_path, target)
+    if found is .Some(tc) { tc.lib_paths } else { [] }
+}
+
 /// Windows MSVC SDK and CRT header roots admitted strictly when compiling for a Windows MSVC
 /// target (native Windows or Unix-to-Windows cross-compile): absolute existing directories from
-/// `;`-separated `INCLUDE` (matching Clang's `MSVCToolChain` on all hosts), strict `Include` /
+/// `;`-separated `INCLUDE` as Clang sees it ([[blood.drive_core.cc_env_text]]), strict `Include` /
 /// `include` child directories of `WindowsSdkDir` / `UniversalCRTSdkDir` / `VCToolsInstallDir`,
-/// and standard Windows Kits paths on Windows hosts.
-priv fn np_push_windows_target_headers(mut out: Vec<str>, mut memo: NativeProbeMemo) needs { std.os.Libc } {
-    for d in blood.drive_core.split_path_list(blood.drive_core.env_text("INCLUDE"), .Windows) {
+/// and on Windows hosts the standard Windows Kits paths plus, without an `INCLUDE`, the headers
+/// beside the libraries of the Visual Studio and SDK that Clang finds in any folder.
+priv fn np_push_windows_target_headers(plan: NativePlan, mut out: Vec<str>, mut memo: NativeProbeMemo) needs { std.os.Libc } {
+    let include = blood.drive_core.cc_env_text("INCLUDE")
+    for d in blood.drive_core.split_path_list(include, .Windows) {
         np_push_abs_sys_dir(mut out, mut memo, d)
     }
     for name in ["WindowsSdkDir", "UniversalCRTSdkDir", "VCToolsInstallDir"] {
@@ -1255,11 +1286,12 @@ priv fn np_push_windows_target_headers(mut out: Vec<str>, mut memo: NativeProbeM
         ] {
             np_push_abs_sys_dir(mut out, mut memo, d)
         }
+        if include == "" { np_push_win_lib_headers(mut out, mut memo, np_win_lib_dirs(plan)) }
     }
 }
 
 /// Canonical system header roots an external `allow_ffi` package may read from (computed once per
-/// `NativeProbeMemo`, zero `clang` spawns): host OS/toolchain include and framework trees, Clang's
+/// `NativeProbeMemo`; only an uncached Windows library discovery starts `clang`): host OS/toolchain include and framework trees, Clang's
 /// own resolved installation prefix (`<prefix>/lib/clang`, `<prefix>/include`), compiler-emitted
 /// `-isysroot`/`--sysroot` from `plan.cc.flags` on non-musl targets, macOS SDK env vars
 /// (`SDKROOT`/`DEVELOPER_DIR`), strictly when targeting Linux musl—validated musl confinement
@@ -1343,7 +1375,7 @@ priv fn np_system_header_roots(plan: NativePlan, mut memo: NativeProbeMemo) -> (
         }
     }
     if np_is_windows_target(plan) {
-        np_push_windows_target_headers(mut out, mut memo)
+        np_push_windows_target_headers(plan, mut out, mut memo)
     }
     if np_resolve_cc_no_xcrun(plan.cc_path) is .Some(cc_bin) {
         let cc_dir = blood.drive_core.path_parent_dir(np_clean_dir_slashes(cc_bin))

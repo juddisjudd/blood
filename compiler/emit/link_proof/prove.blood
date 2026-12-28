@@ -175,7 +175,7 @@ priv fn link_proof_target_supported(profile: compiler.TargetProfile, env: compil
 /// `ld_flags`, and bad library search environments.
 priv fn lp_preflight(
     spec: NativeLinkSpec, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind,
-    target: str, objs_dir: str, cc_path: str, cc: CcIdentity,
+    target: str, objs_dir: str, cc_path: str, cc: CcIdentity, is_system: bool,
 ) -> Option<(LpPreflight, Option<NativePlan>)> needs { std.os.Libc } {
     for cf in cc.flags {
         if cf == "-static" || cf == "-Bstatic" || cf.starts_with("-fuse-ld=") || cf.starts_with("--ld-path=") {
@@ -225,7 +225,7 @@ priv fn lp_preflight(
     if !lp_preflight_ld_flags(ins.ld_flags, wasm, windows, apple) { return .None }
 
     let env_lib_dirs: Vec<str> = []
-    if !lp_push_env_search_dirs(if windows { "LIB" } else { "LIBRARY_PATH" }, mut env_lib_dirs) { return .None }
+    if !lp_push_env_search_dirs(if windows { "LIB" } else { "LIBRARY_PATH" }, is_system, mut env_lib_dirs) { return .None }
 
     let pf = LpPreflight {
         spec_digest, parsed_target, eff_target, eff_cc, raw_cc, tcc,
@@ -471,7 +471,7 @@ priv fn lp_hash_toolchain_and_env(
     native_field(mut m, lp_kind_tag(kind))
     let raw_env_snap = provide { std.sys.SystemEnv } { std.sys.Env.snapshot() }
     for env_name in NATIVE_LINK_RAW_ENV {
-        match raw_env_snap.get_bytes(env_name) {
+        match lp_link_env(env_name, raw_env_snap.get_bytes(env_name), is_system) {
             .Some(val) => { m.push_byte(1); native_field_bytes(mut m, val.view_of()) }
             .None => m.push_byte(0)
         }
@@ -1005,7 +1005,7 @@ pub fn prove_native_inputs(
     host_cache: Option<str> = .None,
 ) -> Option<NativeBuildProof> needs { std.os.Libc } {
     let .Some((pf, raw_nplan)) = lp_preflight(
-        spec, purpose, kind, target, objs_dir, cc_path, cc,
+        spec, purpose, kind, target, objs_dir, cc_path, cc, disk.is_system(),
     ) else { return .None }
     let nplan_opt: Option<NativePlan> = match move raw_nplan {
         .Some(np) => .Some(NativePlan {

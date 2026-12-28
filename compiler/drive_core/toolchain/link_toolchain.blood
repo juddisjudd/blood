@@ -543,15 +543,22 @@ priv fn win_include_has_crt(include: str) -> bool needs { std.os.Libc } {
     true
 }
 
+/// Whether `entry` is an `INCLUDE` or `LIB` that lacks the Visual Studio and Windows SDK files. Any
+/// value stops Clang from finding those itself, so an incomplete one breaks every compile or link.
+priv fn win_env_hides_sdk(entry: str) -> bool needs { std.os.Libc } {
+    if ascii_starts_with_ignore_case(entry, "INCLUDE=") { return !win_include_has_crt(entry[8..]) }
+    if !ascii_starts_with_ignore_case(entry, "LIB=") { return false }
+    !win_lld_lib_paths_have_required(split_path_list(entry[4..].clone(), .Windows))
+}
+
 /// The inherited environment without [[CC_SCRUBBED_ENV]] (names matched ASCII case-insensitively,
 /// as Windows reads them), keeping `CLANG_NO_DEFAULT_CONFIG` inherited. A Windows host also drops an
-/// `INCLUDE` without the C runtime headers ([[win_include_has_crt]]): any value stops Clang from
-/// finding Visual Studio and the Windows SDK itself.
+/// incomplete `INCLUDE` or `LIB` ([[win_env_hides_sdk]]).
 pub fn cc_scrubbed_env() -> Vec<str> needs { std.os.Libc } {
     let inherited = provide { std.sys.ProcSys } { std.sys.inherited_env() }
     let out: Vec<str> = []
     for e in inherited {
-        if std.os.windows() && ascii_starts_with_ignore_case(e, "INCLUDE=") && !win_include_has_crt(e[8..]) { continue }
+        if std.os.windows() && win_env_hides_sdk(e) { continue }
         let scrubbed = for name in CC_SCRUBBED_ENV {
             if ascii_starts_with_ignore_case(e, "$name=") { break true }
         } else {
@@ -560,6 +567,25 @@ pub fn cc_scrubbed_env() -> Vec<str> needs { std.os.Libc } {
         if !scrubbed { out.push(e.clone()) }
     }
     out
+}
+
+/// `raw`, the inherited value of `name`, as a compiler run under [[cc_scrubbed_env]] sees it: none
+/// for an `INCLUDE` or `LIB` dropped there. Cache keys, proofs and search paths use this value.
+pub fn cc_env_value(name: str, move raw: Option<std.bytes.Bytes>) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    if std.os.windows() && raw is .Some(value) && (try std.bytes.to_str(value.view_of())).ok() is .Some(text) {
+        if win_env_hides_sdk("$name=$text") { return .None }
+    }
+    raw
+}
+
+/// [[env_bytes]] of `name` as [[cc_env_value]] filters it.
+pub fn cc_env_bytes(name: str) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    cc_env_value(name, env_bytes(name))
+}
+
+/// [[env_text]] of `name` as [[cc_env_value]] filters it.
+pub fn cc_env_text(name: str) -> str needs { std.os.Libc } {
+    if cc_env_bytes(name) is .None { "" } else { env_text(name) }
 }
 
 /// Whether `cc_path` is a bare default Clang spelling: empty, `clang`, `clang.exe`, or `/usr/bin/clang`.

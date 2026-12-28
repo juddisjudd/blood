@@ -184,8 +184,14 @@ priv fn lp_file_absent_for_win_crt(mut disk: blood.drive_core.Disk, path: str) -
     }
 }
 
-priv fn lp_push_env_search_dirs(env_name: str, mut dirs: Vec<str>) -> bool needs { std.os.Libc } {
-    let .Some(raw) = provide { std.sys.SystemEnv } { std.sys.Env.var_bytes(env_name) } else { return true }
+/// `raw`, the inherited value of `name`, as the linker sees it. An in-memory link keeps `raw`,
+/// since [[blood.drive_core.cc_env_value]] looks at the host disk.
+priv fn lp_link_env(name: str, move raw: Option<std.bytes.Bytes>, is_system: bool) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    if is_system { blood.drive_core.cc_env_value(name, raw) } else { raw }
+}
+
+priv fn lp_push_env_search_dirs(env_name: str, is_system: bool, mut dirs: Vec<str>) -> bool needs { std.os.Libc } {
+    let .Some(raw) = lp_link_env(env_name, blood.drive_core.env_bytes(env_name), is_system) else { return true }
     let .Some(text) = (try std.bytes.to_str(raw.view_of())).ok() else { return false }
     let sep = if blood.drive_core.host_path_style() is .Windows { ";" } else { ":" }
     for part in text.split(sep) {

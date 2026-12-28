@@ -82,7 +82,8 @@ priv const NATIVE_INPUTS_DOMAIN: str = "blood.native.inputs.v9"
 priv const NATIVE_SPEC_DOMAIN: str = "blood.native.spec.v3"
 priv const OUTPUT_READ_CHUNK: u64 = 262_144
 
-/// Host environment variables hashed with presence and raw bytes into native link proofs.
+/// Host environment variables hashed with presence and raw bytes into native link proofs, as
+/// [[lp_link_env]] gives them.
 pub const NATIVE_LINK_RAW_ENV: [str; 36] = [
     "LIBRARY_PATH",
     "LD_LIBRARY_PATH",
@@ -308,13 +309,7 @@ priv fn lp_vec_u8_opt_eq_bytes(a: Option<Vec<u8>>, b: Option<std.bytes.Bytes>) -
 pub fn proof_env_holds(p: NativeBuildProof) -> bool needs { std.os.Libc } {
     provide { std.sys.SystemEnv } {
         if !lp_bytes_opt_eq(p.epoch, std.sys.Env.var_bytes("SOURCE_DATE_EPOCH")) { return false }
-        let now_env_inc: Vec<(str, std.bytes.Bytes)> = []
-        for ename in NATIVE_INCLUDE_ENV {
-            if std.sys.Env.var_bytes(ename) is .Some(eb) {
-                now_env_inc.push((ename.clone(), eb))
-            }
-        }
-        if !lp_env_inc_eq(p.env_inc, now_env_inc) { return false }
+        if !lp_env_inc_eq(p.env_inc, np_env_inc()) { return false }
         if p.has_active_timestamp && !lp_vec_u8_opt_eq_bytes(p.tz_env, std.sys.Env.var_bytes("TZ")) {
             return false
         }

@@ -553,7 +553,7 @@ priv fn discover_win_lld_toolchain_cached_for(
     let cross_arch = std.os.target() is .Windows && win_is_cross_arch(target, windows_host_cpu())
     let env = WinLldEnv {
         path_env,
-        lib: if cross_arch { "" } else { env_text("LIB") },
+        lib: if cross_arch { "" } else { cc_env_text("LIB") },
         libpath: env_text("LIBPATH"),
         vc_install: env_text("VCINSTALLDIR"),
         vc_tools: env_text("VCToolsInstallDir"),

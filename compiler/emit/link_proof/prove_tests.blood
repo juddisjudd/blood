@@ -72,7 +72,7 @@ test "prove_native_inputs reuses a verified prior C snapshot without depfile rec
         }
         assert after_ts.spawned_probes == 1
         assert after_ts.input_digest.eq(before.input_digest)
-        let .Some((pf, .Some(local_plan))) = lp_preflight(spec, .Test, .Executable, "", objs_dir, wrap_cc, cc) else {
+        let .Some((pf, .Some(local_plan))) = lp_preflight(spec, .Test, .Executable, "", objs_dir, wrap_cc, cc, true) else {
             assert false
             return
         }
@@ -377,5 +377,35 @@ test "prove_native_inputs hashes default ELF linker on .Absent and keeps ThinLTO
         }
         write_file_in_place(mold, v2)?
         assert prove_elf_host_digest(.Dev, host_triple, objs, clang, cc) == .Some(dm1)
+    }
+}
+
+@target(os: "windows")
+test "native link proofs ignore a third-party INCLUDE and LIB that Clang never sees" {
+    provide { std.os.Libc } {
+        let names: Vec<str> = ["INCLUDE", "LIB"]
+        let saved = lpt_test_save_env(names)
+        defer { lpt_test_restore_env(names, saved) }
+        let dir = lpt_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        for name in names { blood.drive_core.host_unsetenv(name) }
+        let cc_path = blood.drive_core.cc_program()
+        let cc = probe_cc(cc_path, .Test)?
+        let disk = blood.drive_core.system_disk()
+        let .Some(clean) = prove_native_inputs(NativeLinkSpec {}, .Test, .Executable, "", dir, cc_path, cc, mut disk) else {
+            assert false
+            return
+        }
+        assert proof_env_holds(clean)
+        for name in names { blood.drive_core.host_setenv(name, dir) }
+        assert proof_env_holds(clean)
+        let .Some(third) = prove_native_inputs(NativeLinkSpec {}, .Test, .Executable, "", dir, cc_path, cc, mut disk) else {
+            assert false
+            return
+        }
+        assert third.input_digest.eq(clean.input_digest)
+        let lib_dirs: Vec<str> = []
+        assert lp_push_env_search_dirs("LIB", true, mut lib_dirs) && lib_dirs.len() == 0
+        assert lp_push_env_search_dirs("LIB", false, mut lib_dirs) && lib_dirs == [dir.clone()]
     }
 }

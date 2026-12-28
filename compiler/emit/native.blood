@@ -738,12 +738,10 @@ priv fn native_dep_cache_path(plan: NativePlan, src_path: str, c_driver_id: str,
     // Clang inherits additional include roots. The old depfile can still be
     // perfectly readable after the search order changes. Preserve order, raw
     // path bytes and the distinction between an empty value and an unset one.
-    provide { std.sys.SystemEnv } {
-        for name in NATIVE_INCLUDE_ENV {
-            match std.sys.Env.var_bytes(name) {
-                .Some(value) => { m.push_byte(1); native_field_bytes(mut m, value.view_of()) }
-                .None => m.push_byte(0)
-            }
+    for name in NATIVE_INCLUDE_ENV {
+        match blood.drive_core.cc_env_bytes(name) {
+            .Some(value) => { m.push_byte(1); native_field_bytes(mut m, value.view_of()) }
+            .None => m.push_byte(0)
         }
     }
     native_field(mut m, src_path); native_field_bytes(mut m, src)

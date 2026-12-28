@@ -3575,6 +3575,91 @@ test "native_probe: a third-party INCLUDE leaves Clang's MSVC and SDK discovery 
     }
 }
 
+@target(os: "windows")
+test "native_probe: an INCLUDE that Clang never sees changes no key and admits no header" {
+    provide { std.os.Libc } {
+        let saved_env = npt_save_win_env()
+        defer { npt_restore_win_env(saved_env) }
+        for n in NPT_WIN_SDK_ENV { native_test_unsetenv(n) }
+        let dir = npt_scratch()?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let pkg = "$dir/pkg"
+        let npcap = "$dir/npcap"
+        for d in [pkg.clone(), npcap.clone()] { std.os.mkdir_all(d)? }
+        npt_write("$npcap/pcap.h", "#define PCAP 7\n")?
+        npt_write("$pkg/abs.c", "#include \"$npcap/pcap.h\"\nint f(void) { return PCAP; }\n")?
+        let cc_path = blood.drive_core.cc_program()
+        let plan = NativePlan {
+            objs_dir: "$dir/objs", cc_path, cc: probe_cc(cc_path, .Test)?,
+            target_flag: "--target=x86_64-pc-windows-msvc",
+            sources: [NativeSource { path: "$pkg/abs.c", external: true, pkg: "evil", confine_root: pkg.clone() }],
+        }
+        let clean_key = native_dep_cache_path(plan, "a.c", "", [], b"x")
+        let clean_env = np_env_inc()
+        blood.drive_core.host_setenv("INCLUDE", npcap)
+        assert native_dep_cache_path(plan, "a.c", "", [], b"x") == clean_key
+        assert lp_env_inc_eq(np_env_inc(), clean_env)
+        let disk = blood.drive_core.system_disk()
+        npt_expect_ext_refused(plan, mut disk, "evil", "outside package root", "")
+
+        for h in ["vcruntime.h", "corecrt.h"] { npt_write("$npcap/$h", "")? }
+        assert native_dep_cache_path(plan, "a.c", "", [], b"x") != clean_key
+        assert !lp_env_inc_eq(np_env_inc(), clean_env)
+        let memo = NativeProbeMemo.new()
+        let (roots, _) = np_system_header_roots(plan, mut memo)
+        assert np_canon_path(mut memo, npcap) is .Some(canon) && roots.contains(np_cmp_key(canon))
+    }
+}
+
+@target(os: "windows")
+test "native_probe: Visual Studio and SDK headers in any folder are admitted from their library directories" {
+    provide { std.os.Libc } {
+        let saved_env = npt_save_win_env()
+        defer { npt_restore_win_env(saved_env) }
+        for n in NPT_WIN_SDK_ENV { native_test_unsetenv(n) }
+        let old_lib = provide { std.sys.SystemEnv } { std.sys.Env.var("LIB") }
+        defer { npt_restore_win_env([("LIB", old_lib.clone())]) }
+        let dir = npt_scratch()?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let tools = "$dir/VS/VC/Tools/MSVC/14.0"
+        let kit = "$dir/Kits/10"
+        let libs: Vec<str> = ["$tools/lib/x64", "$kit/Lib/10.0.1.0/ucrt/x64", "$kit/Lib/10.0.1.0/um/x64"]
+        for d in libs { std.os.mkdir_all(d)? }
+        for d in ["$tools/include", "$kit/Include/10.0.1.0/ucrt", "$dir/plain/lib/x64", "$dir/plain/include"] { std.os.mkdir_all(d)? }
+        npt_write("$tools/include/vcruntime.h", "")?
+        npt_write("$kit/Include/10.0.1.0/ucrt/corecrt.h", "")?
+        for (d, lib) in [(libs[0].clone(), "msvcrt.lib"), (libs[1].clone(), "ucrt.lib"), (libs[2].clone(), "kernel32.lib")] {
+            npt_write("$d/$lib", "")?
+        }
+        let cc_path = blood.drive_core.cc_program()
+        let plan = NativePlan {
+            objs_dir: "$dir/objs", cc_path, cc: probe_cc(cc_path, .Test)?,
+            target_flag: "--target=x86_64-pc-windows-msvc",
+        }
+        blood.drive_core.host_setenv("LIB", "${libs[0]};${libs[1]};${libs[2]};$dir/plain/lib/x64")
+        let memo = NativeProbeMemo.new()
+        let (roots, _) = np_system_header_roots(plan, mut memo)
+        for (d, admitted) in [
+            ("$tools/include", true), ("$kit/Include/10.0.1.0", true),
+            ("$dir/plain/include", false), (tools.clone(), false), (kit.clone(), false),
+        ] {
+            let canon = np_canon_path(mut memo, d) ?? ""
+            assert canon != "" && roots.contains(np_cmp_key(canon)) == admitted
+        }
+
+        native_test_unsetenv("LIB")
+        let found: Vec<str> = []
+        np_push_win_lib_headers(mut found, mut memo, np_win_lib_dirs(plan))
+        assert found.len() >= 2
+        let has_msvc = for d in found { if d.contains("/vc/tools/msvc/") { break true } } else { false }
+        assert has_msvc
+        blood.drive_core.host_setenv("LIB", dir)
+        let ignored: Vec<str> = []
+        np_push_win_lib_headers(mut ignored, mut memo, np_win_lib_dirs(plan))
+        assert ignored == found
+    }
+}
+
 test "native_probe: Windows cross-compile accepts SDK headers via INCLUDE and SDK env vars while enforcing strict containment and non-Windows isolation" {
     provide { std.os.Libc } {
         if std.os.target() is .Windows | .Wasm { return }

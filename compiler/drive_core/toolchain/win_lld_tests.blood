@@ -299,6 +299,62 @@ test "drive test_runner: direct lld-link fallback rules, env toggle, per-target 
     }
 }
 
+@target(os: "windows")
+test "drive_core: cc_scrubbed_env keeps LIB only when it holds the base Windows libraries" {
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("cc-env-lib")?
+        defer { std.os.remove_all(dir) ?? () }
+        let other = path_join_sep(dir, "other")
+        let msvc = path_join_sep(dir, "msvc")
+        let sdk = path_join_sep(dir, "sdk")
+        for d in [other.clone(), msvc.clone(), sdk.clone()] { std.os.mkdir_all(d)? }
+        write_rsp(path_join_sep(other, "wpcap.lib"), "")?
+        write_rsp(path_join_sep(msvc, "msvcrt.lib"), "")?
+        write_rsp(path_join_sep(sdk, "ucrt.lib"), "")?
+        write_rsp(path_join_sep(sdk, "kernel32.lib"), "")?
+        let old = tcm_env_var("LIB")
+        defer { tcm_restore_env("LIB", old) }
+        host_unsetenv("LIB")
+        assert cc_env_bytes("LIB") is .None && cc_env_text("LIB") == ""
+        for (value, kept) in [
+            (other.clone(), false),
+            ("$dir\\absent", false),
+            ("$other;$msvc", false),
+            ("$other;$sdk", false),
+            ("$msvc;$sdk", true),
+            ("$other;;$msvc;$sdk;", true),
+        ] {
+            host_setenv("LIB", value)
+            let env = cc_scrubbed_env()
+            assert env.contains("LIB=$value") == kept
+            assert cc_env_text("LIB") == if kept { value.clone() } else { "" }
+            assert (cc_env_bytes("LIB") is .Some(_)) == kept
+            if !kept {
+                for e in env { assert !ascii_starts_with_ignore_case(e, "LIB=") }
+            }
+        }
+    }
+}
+
+@target(os: "windows")
+test "drive_core: a third-party LIB leaves Clang's MSVC and SDK library discovery working" {
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("win-lld-lib")?
+        defer { std.os.remove_all(dir) ?? () }
+        let old = tcm_env_var("LIB")
+        defer { tcm_restore_env("LIB", old) }
+        host_unsetenv("LIB")
+        let cache = path_join_sep(dir, "cache")
+        let clean = discover_win_lld_toolchain_cached(cache, cc_program(), WINDOWS_X64)
+        let cache_file = win_lld_cache_path(cache, WINDOWS_X64)
+        let stored = provide { std.sys.SystemFs } { std.sys.Fs.read(cache_file)? }
+        host_setenv("LIB", dir)
+        let tc = discover_win_lld_toolchain_cached(cache, cc_program(), WINDOWS_X64)
+        assert tc is .Some(found) && win_lld_lib_paths_have_required(found.lib_paths)
+        assert tc == clean && provide { std.sys.SystemFs } { std.sys.Fs.read(cache_file)? } == stored
+    }
+}
+
 test "drive test_runner: Windows embedded .res injects /MANIFEST:NO in clang and direct lld-link argv with opt-out and rsp appending" {
     let sys_dirs: Vec<str> = ["C:\\MSVC\\lib\\x64"]
     let exe_plan = LinkPlan { objects: ["a.o"], out_path: "dist/app.exe", target: WINDOWS_X64 }

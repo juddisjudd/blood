@@ -1294,8 +1294,8 @@ priv fn link_resolve_elf_choice_with(
 }
 
 /// Build the `std.sys.Command` for spawning the linker/compiler. Leaves `cmd.env` as `Option.None`
-/// so this builder stays pure; [[run_link_command]] attaches [[cc_scrubbed_env]], preserving `LIB`,
-/// `LIBPATH`, `VCINSTALLDIR`, `VCToolsInstallDir`, `WindowsSdkDir`, `WindowsSDKVersion`,
+/// so this builder stays pure; [[run_link_command]] attaches [[cc_scrubbed_env]], preserving a
+/// complete `LIB`, `LIBPATH`, `VCINSTALLDIR`, `VCToolsInstallDir`, `WindowsSdkDir`, `WindowsSDKVersion`,
 /// `UniversalCRTSdkDir`, `UCRTVersion`, `SystemRoot`, `TEMP`, `TMP`, and `PATH` on Windows.
 priv fn link_cc_command(cc_prog: str, argv: Vec<str>, omit_native_target: bool) -> std.sys.Command {
     let cmd = std.sys.command(cc_prog)
