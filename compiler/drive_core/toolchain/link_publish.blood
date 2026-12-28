@@ -1116,7 +1116,7 @@ priv fn link_parse_canonical_u64_bytes(bytes: [u8], start: u64, end: u64) -> Opt
 
 priv fn link_parse_canonical_pid_bytes(bytes: [u8], start: u64, end: u64) -> Option<u32> {
     let .Some(v) = link_parse_canonical_u64_bytes(bytes, start, end) else { return .None }
-    if v == 0 || v > std.sys.PID_MAX { return .None }
+    if v == 0 || v > std.i32.MAX.to_u64() { return .None }
     .Some(v.to_u32())
 }
 

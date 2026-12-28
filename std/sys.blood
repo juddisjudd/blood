@@ -508,7 +508,7 @@ pub shareable service std.sys.Process default std.sys.SystemProcess {
     fn pid() -> u32;
     /// Sends `sig` to process `pid`: `0` asks only whether it exists, which is how a caller
     /// holding a pid it wrote earlier tells a live writer from one that exited (`ESRCH`). A pid
-    /// of `0` or above `INT_MAX` would signal a process group, so it fails `EINVAL` instead. On
+    /// of `0` or above [[std.sys.PID_MAX]] fails `EINVAL`: on POSIX it would signal a process group. On
     /// Windows, non-zero signals in `1..=255` terminate `pid` via `TerminateProcess` with
     /// `0xC000_0009` (`SIGKILL`) or a customer-defined NTSTATUS sentinel (`0xE042_4C00 + sig`,
     /// not `128 + sig`) decoded back to `Exit.Signal` on wait; values outside `0..=255` fail

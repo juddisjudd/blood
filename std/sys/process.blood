@@ -144,9 +144,9 @@ pub const std.sys.SIGPIPE: i32 = 13;
 /// `signal`'s "ignore this signal" handler, the same number on Darwin and Linux.
 pub const std.sys.SIG_IGN: u64 = 1;
 
-/// The largest pid `std.sys.Process.kill` accepts: `pid_t` is a signed int, and a negative one
-/// names a process group.
-pub const std.sys.PID_MAX: u64 = 2147483647;
+/// The largest pid `std.sys.Process.kill` accepts. On POSIX `pid_t` is a signed int, and a negative
+/// one names a process group; a Windows process id is an unsigned 32-bit `DWORD`.
+pub const std.sys.PID_MAX: u64 = if std.os.windows() { 4294967295 } else { 2147483647 };
 
 /// The signals a batch holds back while its children run, as `SigSet` bits: `SIGHUP` (1),
 /// `SIGINT` (2) and `SIGTERM` (15), the same numbers on Darwin and Linux.

@@ -2,6 +2,18 @@
 /// `ESRCH` reporting, and output-stream path validation.
 namespace std
 
+@target(os: "windows")
+test "Windows Process.kill looks up every unsigned 32-bit pid" {
+    provide { std.sys.SystemProcess } {
+        for pid in [2147483647u32, 2147483648, 3000000000, 4294967295] {
+            assert win_kill_send(pid, 0) == .Some(std.os.ESRCH)
+        }
+        assert win_kill_send(4294967295, std.sys.SIGKILL) == .Some(std.os.ESRCH)
+        let above = try { std.sys.Process.kill(4294967296, 0)?; 0 } catch { std.os.Errno { code } => code }
+        assert above == std.os.EINVAL
+    }
+}
+
 test "win_kill_open_for_terminate falls back to PROCESS_TERMINATE on access denied" {
     let both = WINP_PROCESS_TERMINATE | WINP_SYNCHRONIZE
 
