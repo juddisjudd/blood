@@ -3544,6 +3544,37 @@ priv fn npt_restore_win_env(saved: Vec<(str, Option<str>)>) needs { std.os.Libc 
     }
 }
 
+@target(os: "windows")
+test "native_probe: a third-party INCLUDE leaves Clang's MSVC and SDK discovery working" {
+    provide { std.os.Libc } {
+        let saved_env = npt_save_win_env()
+        defer { npt_restore_win_env(saved_env) }
+        for n in NPT_WIN_SDK_ENV { native_test_unsetenv(n) }
+        let dir = npt_scratch()?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let pkg = "$dir/pkg"
+        for d in [pkg.clone(), "$dir/npcap"] { std.os.mkdir_all(d)? }
+        npt_write("$pkg/win.c", "#include <windows.h>\n#include <stdlib.h>\nint pid(void) { return (int)GetCurrentProcessId(); }\n")?
+        blood.drive_core.host_setenv("INCLUDE", "$dir/npcap")
+        let cc_path = blood.drive_core.cc_program()
+        let cc = probe_cc(cc_path, .Test)?
+        let disk = blood.drive_core.system_disk()
+        for external in [false, true] {
+            let r = emit_native_objs(
+                NativePlan {
+                    objs_dir: "$dir/objs-$external",
+                    cc_path: cc_path.clone(),
+                    cc: cc.clone(),
+                    target_flag: "--target=x86_64-pc-windows-msvc",
+                    sources: [NativeSource { path: "$pkg/win.c", external, pkg: "ui", confine_root: pkg.clone() }],
+                },
+                mut disk,
+            )?
+            assert r.objects.len() == 1 && r.spawned == 1
+        }
+    }
+}
+
 test "native_probe: Windows cross-compile accepts SDK headers via INCLUDE and SDK env vars while enforcing strict containment and non-Windows isolation" {
     provide { std.os.Libc } {
         if std.os.target() is .Windows | .Wasm { return }
