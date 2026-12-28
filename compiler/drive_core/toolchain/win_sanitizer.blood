@@ -1,0 +1,77 @@
+/// Windows sanitizer support: the `--tsan` refusal and the ASan runtime DLL an image needs to start.
+namespace blood.drive_core;
+
+priv const WIN_ASAN_RT_STEM: str = "clang_rt.asan_dynamic"
+
+/// Why Clang cannot build `sanitizer` for `target`, or `None` when it can.
+pub fn sanitizer_target_refusal(sanitizer: compiler.Sanitizer, target: Target) -> Option<str> {
+    if !target.is_windows() || !(sanitizer is .Thread) { return .None }
+    .Some("--tsan is not supported for Windows target '${target.triple()}': Clang has no ThreadSanitizer for it")
+}
+
+/// Whether an image of `kind` imports the ASan runtime DLL, which Windows looks for beside the
+/// program and then on `PATH`.
+priv fn win_needs_asan_dll(target: Target, kind: LinkKind, sanitizer: compiler.Sanitizer) -> bool {
+    target.is_windows() && sanitizer is .Address && link_is_image(kind)
+}
+
+/// The runtime DLL Clang ships beside the import library its `-###` dry run links.
+priv fn win_asan_dll_from_dry_run(output: str) -> Option<str> {
+    for line in output.split("\n") {
+        if !line.contains(WIN_ASAN_RT_STEM) { continue }
+        let .Some(args) = tokenize_clang_dry_run_line(line) else { continue }
+        for arg in args {
+            if arg.starts_with("-") || !arg.ends_with(".lib") { continue }
+            if !arg.contains(WIN_ASAN_RT_STEM) || arg.contains("_thunk") { continue }
+            return .Some("${arg[0..(arg.len() - 4)]}.dll")
+        }
+    }
+    .None
+}
+
+priv fn win_asan_fault(why: str) -> LinkFault {
+    LinkFault.Cc { at: "ASan runtime", exit: 1, stderr: why.clone() }
+}
+
+priv fn win_asan_dll_matches(path: str, want: Vec<u8>, mut disk: Disk) -> bool {
+    let have = (try disk_read(mut disk, path)).ok() ?? return false
+    have == want
+}
+
+/// Copy `src` beside `out_path` and answer the copy's path. An identical copy is left alone, since
+/// Windows refuses to replace a DLL that a running program has loaded.
+priv fn win_copy_asan_dll(src: str, out_path: str, mut disk: Disk) -> str fails { LinkFault } {
+    let leaf = path_basename(src)
+    let parent = path_parent_dir(out_path)
+    let dst = if parent == "" { leaf } else { path_join_sep(parent, leaf) }
+    let bytes = (try disk_read(mut disk, src)).ok() ?? fail win_asan_fault("could not read $src; install the compiler-rt package that matches Clang")
+    if win_asan_dll_matches(dst, bytes, mut disk) { return dst }
+    let failed: Option<i32> = try { disk_replace_fast(mut disk, dst, bytes)?; .None } catch {
+        IoFailed { code, .. } => .Some(code)
+    }
+    if failed is .Some(code) && !win_asan_dll_matches(dst, bytes, mut disk) {
+        fail win_asan_fault("could not copy $src to $dst (errno $code)")
+    }
+    dst
+}
+
+/// Put the ASan runtime DLL that `cc` links beside `out_path`, so the image starts without Clang's
+/// runtime folder on `PATH`.
+pub fn install_win_asan_dll(
+    target: Target, kind: LinkKind, sanitizer: compiler.Sanitizer, cc: str, out_path: str, mut disk: Disk,
+) needs { std.os.Libc } fails { LinkFault } {
+    if !win_needs_asan_dll(target, kind, sanitizer) { return }
+    let cmd = std.sys.command(cc)
+    cmd.env = .Some(cc_scrubbed_env())
+    cmd.timeout_ns = CLANG_PROBE_TIMEOUT_NS
+    std.sys.arg(mut cmd, "-###")
+    std.sys.arg(mut cmd, link_effective_target_flag(target))
+    std.sys.arg(mut cmd, "-fsanitize=address")
+    std.sys.arg(mut cmd, std.os.NULL_DEVICE)
+    let dry_run = match run_tool_ok(cmd) {
+        .Some(out) => "${out.stdout}\n${out.stderr}"
+        .None => ""
+    }
+    let src = win_asan_dll_from_dry_run(dry_run) ?? fail win_asan_fault("$cc names no ASan runtime for ${target.triple()}")
+    let _ = win_copy_asan_dll(src, out_path, mut disk)?
+}

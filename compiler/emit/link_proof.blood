@@ -825,7 +825,7 @@ priv fn link_test_package_with_mode(
     host_cache_access: HostCacheAccess,
 ) -> (blood.drive_core.LinkReceipt, u64, Option<NativeBuildProof>) needs { std.os.Libc } fails { blood.drive_core.Fault } {
     try {
-        match mode {
+        let linked: (blood.drive_core.LinkReceipt, u64, Option<NativeBuildProof>) = match mode {
             .Skip => {
                 let (receipt, spawned) = link_package(
                     plan, spec, objs_dir, cc_path, cc, mut disk, host_cache, host_cache_access,
@@ -862,6 +862,10 @@ priv fn link_test_package_with_mode(
                 (receipt, compiled_spawned + link_spawned, proved)
             }
         }
+        blood.drive_core.install_win_asan_dll(
+            plan.target, plan.kind, sanitizer_from_cc_flags(cc.flags), cc_path, plan.out_path, mut disk,
+        )?
+        linked
     } catch {
         blood.drive_core.LinkFault.Spawn { at, path } => fail link_fault_to_fault(.Spawn { at, path })
         blood.drive_core.LinkFault.Cc { at, exit, stderr } => fail link_fault_to_fault(.Cc { at, exit, stderr })

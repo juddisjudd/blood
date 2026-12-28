@@ -1,0 +1,65 @@
+namespace blood.drive_core;
+
+test "Only ThreadSanitizer for a Windows target is refused, naming the target" {
+    for t in [WINDOWS_X64, WINDOWS_ARM64] {
+        assert sanitizer_target_refusal(.Thread, t) is .Some(why)
+            && why.contains("--tsan") && why.contains(t.triple())
+        assert sanitizer_target_refusal(.Address, t) is .None
+        assert sanitizer_target_refusal(.Undefined, t) is .None
+        assert sanitizer_target_refusal(.None, t) is .None
+    }
+    assert sanitizer_target_refusal(.Thread, LINUX_X64) is .None
+}
+
+test "Only Windows images built with ASan need the runtime DLL" {
+    assert win_needs_asan_dll(WINDOWS_X64, .Executable, .Address)
+    assert win_needs_asan_dll(WINDOWS_X64, .CDylib, .Address)
+    assert !win_needs_asan_dll(WINDOWS_X64, .StaticLib, .Address)
+    assert !win_needs_asan_dll(WINDOWS_X64, .Executable, .Undefined)
+    assert !win_needs_asan_dll(LINUX_X64, .Executable, .Address)
+}
+
+test "The ASan DLL is found beside the import library in Clang's dry run" {
+    let lib = "C:\\\\LLVM 22\\\\lib\\\\windows\\\\clang_rt.asan_dynamic-x86_64.lib"
+    let thunk = "-wholearchive:C:\\\\LLVM 22\\\\lib\\\\windows\\\\clang_rt.asan_static_runtime_thunk-x86_64.lib"
+    let line = " \"C:\\\\LLVM 22\\\\bin\\\\lld-link\" \"-out:a.exe\" \"$thunk\" \"$lib\" \"NUL\""
+    let want = "C:\\LLVM 22\\lib\\windows\\clang_rt.asan_dynamic-x86_64.dll"
+    assert win_asan_dll_from_dry_run("clang version 22\r\n$line\r\n") == .Some(want)
+    assert win_asan_dll_from_dry_run("clang version 22\n") is .None
+}
+
+test "The ASan DLL is copied beside the output, replaced when stale, and reported when missing" {
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("win-asan")?
+        defer { std.os.remove_all(dir) ?? () }
+        std.os.mkdir_all("$dir/rt")?
+        std.os.mkdir_all("$dir/out")?
+        let src = "$dir/rt/clang_rt.asan_dynamic-x86_64.dll"
+        write_rsp(src, "runtime")?
+        let disk = system_disk()
+        let dst = win_copy_asan_dll(src, "$dir/out/app.exe", mut disk)?
+        assert path_parent_dir(dst) == "$dir/out" && path_basename(dst) == path_basename(src)
+        assert disk_read(mut disk, dst)? == std.bytes.of_str("runtime")
+        write_rsp(dst, "stale")?
+        assert win_copy_asan_dll(src, "$dir/out/app.exe", mut disk)? == dst
+        assert disk_read(mut disk, dst)? == std.bytes.of_str("runtime")
+        let gone = "$dir/rt/clang_rt.asan_dynamic-gone.dll"
+        assert (try win_copy_asan_dll(gone, "$dir/out/app.exe", mut disk)) is .Err(.Cc { stderr, .. })
+            && stderr.contains(gone)
+    }
+}
+
+@target(os: "windows")
+test "A Windows ASan install copies the runtime of the Clang that links" {
+    provide { std.os.Libc } {
+        let dir = scratch_work_dir("win-asan-cc")?
+        defer { std.os.remove_all(dir) ?? () }
+        let disk = system_disk()
+        let cc = cc_program_for(WINDOWS_X64)
+        let dll = "$dir/clang_rt.asan_dynamic-x86_64.dll"
+        install_win_asan_dll(WINDOWS_X64, .Executable, .None, cc, "$dir/app.exe", mut disk)?
+        assert !std.os.exists(dll)?
+        install_win_asan_dll(WINDOWS_X64, .Executable, .Address, cc, "$dir/app.exe", mut disk)?
+        assert disk_read(mut disk, dll)?.len() > 0
+    }
+}

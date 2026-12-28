@@ -1,0 +1,45 @@
+/// Windows sanitizer builds, end to end: `--asan` ships its runtime DLL and `--tsan` is refused.
+namespace blood.drive;
+
+priv fn wse_app(dir: str) -> str needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let root = "$dir/app"
+    bp_write("$root/workspace.blood", "Workspace { members: [\".\", \"std\"] }\n")?
+    drive_copy_std(root)?
+    bp_write("$root/package.blood", "Package { name: \"app\", src: \"src\" }\n")?
+    bp_write("$root/src/main.blood", "namespace app;\nfn main() -> u8 { 7u8 }\n")?
+    root
+}
+
+@target(os: "windows")
+test "a Windows --asan build ships its runtime DLL and a rebuild restores a deleted one" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = build_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = wse_app(dir)?
+        let db = "$dir/db"
+        let out = "$dir/out/app.exe"
+        let build = Command.Build { entry: "app.main", out: out.clone(), dev: false, sanitizer: compiler.Sanitizer.Address }
+        assert bp_build(db, root, build)? == 0
+        let dll = "$dir/out/clang_rt.asan_dynamic-x86_64.dll"
+        assert std.sys.Fs.exists(dll)?
+        assert bp_exit(out)? == 7
+        std.sys.Fs.remove(dll)?
+        assert bp_build(db, root, build)? == 0
+        assert std.sys.Fs.exists(dll)?
+        assert bp_exit(out)? == 7
+    }
+}
+
+test "--tsan for a Windows target is a usage error before anything is built" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = build_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = wse_app(dir)?
+        let out = "$dir/out/app.exe"
+        let build = Command.Build { entry: "app.main", out: out.clone(), dev: false, target: "windows-x64", sanitizer: compiler.Sanitizer.Thread }
+        let refused = bp_run("$dir/db", root, build)?
+        assert refused.code == 2u8
+        assert refused.text.contains("--tsan is not supported for Windows target 'x86_64-pc-windows-msvc'")
+        assert !std.sys.Fs.exists(out)? && !std.sys.Fs.exists("$dir/db/k2-objects")?
+    }
+}
