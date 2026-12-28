@@ -1131,6 +1131,11 @@ pub fn dispatch_test_plan_k2(inv: CliInvocation, identity: blood.emit.BinaryIden
         return exec_test_last(inv.db, inv.format)
     }
     let disk = blood.drive_core.system_disk()
+    if inv.cmd is .Test { req }
+        && blood.drive_core.sanitizer_target_refusal(req.sanitizer, blood.drive_core.host_target()) is .Some(why)
+    {
+        return cli_usage_refusal(why, inv.format)
+    }
     let base_req = try { k2_test_request(inv)? } catch {
         HostRefusal { text, .. } => return k2_render(k2_rejected(inv, text), inv.format)
     }

@@ -86,6 +86,9 @@ On Linux and macOS, a program that runs with ASan skips the runtime's cache of f
 freed block is reported. You don't need `BLOOD_RT_NOCACHE=1`, and `BLOOD_RT_NOCACHE=0` doesn't turn the
 cache back on. `blood test --tsan` sets the switch for you; set it yourself to run a `--tsan` build.
 
+On Windows, `--asan` puts Clang's `clang_rt.asan_dynamic-*.dll` beside the output. Ship it with the program, which
+doesn't start without it. `--tsan` is refused for Windows targets, because Clang has no ThreadSanitizer there.
+
 Static libraries build for Linux (GNU and musl) and for Apple arm64: macOS 15, iOS 17.4, Mac Catalyst 17.4,
 tvOS 17.4, visionOS 1.1 and watchOS 26 (10.4 in the simulator), or newer.
 

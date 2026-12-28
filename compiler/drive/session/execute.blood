@@ -719,8 +719,13 @@ priv fn qv2_run_in_resident_body(raw_inv: CliInvocation, root: str, mut lib: Que
     let db = inv.db.clone()
     let branch = inv.branch.clone()
     // An IR seed needs a valid target and SDK, but never asks the host linker for an image.
-    if cmd is .Build { kind, out, emit_header, emit_ir, .. } {
+    if cmd is .Build { kind, out, emit_header, emit_ir, sanitizer, .. } {
         let triple = qv2_target_triple(cmd)
+        if (try blood.drive_core.Target.parse_or_host(triple)).ok() is .Some(t)
+            && blood.drive_core.sanitizer_target_refusal(sanitizer, t) is .Some(why)
+        {
+            return cli_usage_refusal(why, fmt)
+        }
         // Refuse an invalid output path or target before build-product reuse or compilation.
         let refusal = if emit_ir {
             blood.drive_core.apple_target_refusal(triple)
