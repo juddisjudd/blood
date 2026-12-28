@@ -386,6 +386,15 @@ priv shareable extern service WinNtSys {
         length: u32,
         file_info_class: u32,
     ) -> u32
+    @indirect fn nt_query_security_object(
+        fp: u64,
+        handle: u64,
+        security_info: u32,
+        descriptor: u64,
+        length: u32,
+        mut needed: u32,
+    ) -> u32;
+    @indirect fn nt_set_security_object(fp: u64, handle: u64, security_info: u32, descriptor: u64) -> u32;
     @indirect fn rtl_ntstatus_to_dos_error(fp: u64, status: u32) -> u32;
 }
 

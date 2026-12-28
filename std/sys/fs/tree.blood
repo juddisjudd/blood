@@ -89,19 +89,21 @@ pub fn std.os.replace_preserves_mode(target_os: u8, durability: std.os.Durabilit
     replace_preserves_mode_os(os_from_tag(target_os), durability)
 }
 
-/// Writes `bytes` to staging descriptor `fd`, applies `keep_mode` when present, and flushes
-/// when `synced`. Returns `Some(errno)` on failure so the caller can close and unlink the temp.
+/// Writes `bytes` to staging descriptor `fd`, applies `keep_mode` and `kept` when present, and
+/// flushes when `synced`. Returns `Some(errno)` on failure so the caller can close and unlink the temp.
 priv fn stage_fd_bytes(
     fd: std.os.Fd,
     bytes: [u8],
     synced: bool,
     keep_mode: Option<u32>,
+    kept: Option<WinKept>,
 ) -> Option<i32> needs { std.os.Libc } {
     try {
         std.os.write_all(fd, bytes)?
         if keep_mode is .Some(mode) {
             std.os.fchmod(fd.borrow().raw_fd(), mode)?
         }
+        if kept is .Some(k) { win_carry_finish(fd.borrow().raw_fd(), k)? }
         if synced {
             std.os.sync(fd)?
         }
@@ -115,6 +117,10 @@ priv fn stage_fd_bytes(
 /// `.<leaf>.blood-tmp-<pid>-<n>` beside it (`O_EXCL`, mode `0600`, so two writers never share
 /// one and partial writes are never group/world-readable), preserves an existing regular target's
 /// `0o777` permission bits via `fchmod` (leaving new files `0600`), then renames it over `path`.
+/// On Windows, `Synced` also keeps an existing regular target's DACL, named streams, creation time,
+/// stored name, and read-only, hidden, system, and not-indexed attributes, and fails without
+/// touching the target when it cannot read or copy them. It does not keep the owner, encryption,
+/// or compression. `RenameOnly` keeps none of these on Windows.
 /// A failure before the `rename` leaves `path` as it was and no temp file behind; a `Synced`
 /// failure after it (flushing the directory) leaves the new bytes there, not yet safe from a
 /// crash. Two processes saving one path each land whole; the last `rename` wins.
@@ -872,6 +878,8 @@ priv fn slash_write_bytes_code(path: [u8]) -> i32 needs { std.os.Libc } {
     }
 }
 
+/// Answers `false`, with the temp removed, when another writer replaced `path` before its
+/// Windows metadata could be read whole; the caller starts over.
 priv fn fill_and_replace_bytes(
     move fd: std.os.Fd,
     tmp: [u8],
@@ -880,8 +888,25 @@ priv fn fill_and_replace_bytes(
     bytes: [u8],
     synced: bool,
     keep_mode: Option<u32>,
-) needs { std.os.Libc } fails { std.os.Errno } {
-    let write_err: Option<i32> = stage_fd_bytes(fd, bytes, synced, keep_mode)
+) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let kept: Option<WinKept> = .None
+    if std.os.target() is .Windows && keep_mode is .Some {
+        match try win_carry_over(path, fd.borrow().raw_fd()) {
+            .Ok(.Kept(k)) => { kept = .Some(k) },
+            .Ok(.Gone) => {},
+            .Ok(.Superseded) => {
+                std.os.close_quiet(move fd)
+                std.os.unlink_bytes_quiet(tmp)
+                return false
+            },
+            .Err(e) => {
+                std.os.close_quiet(move fd)
+                std.os.unlink_bytes_quiet(tmp)
+                fail e
+            },
+        }
+    }
+    let write_err: Option<i32> = stage_fd_bytes(fd, bytes, synced, keep_mode, kept)
     match write_err {
         .Some(code) => {
             std.os.close_quiet(move fd)
@@ -891,7 +916,11 @@ priv fn fill_and_replace_bytes(
         .None => {
             try {
                 std.os.close(move fd)?
-                std.os.rename_bytes(tmp, path)?
+                if kept is .Some(WinKept { dest: .Some(dest), .. }) {
+                    std.os.rename_bytes(tmp, dest)?
+                } else {
+                    std.os.rename_bytes(tmp, path)?
+                }
             } catch {
                 std.os.Errno { code } => {
                     std.os.unlink_bytes_quiet(tmp)
@@ -903,6 +932,7 @@ priv fn fill_and_replace_bytes(
             }
         },
     }
+    true
 }
 
 priv fn replace_file_bytes_with_probe(
@@ -960,8 +990,7 @@ priv fn replace_file_bytes_with_probe(
         }
         match opened {
             .Ok(fd) => {
-                fill_and_replace_bytes(move fd, tmp.view_of(), path, dir, bytes, synced, keep_mode)?
-                break
+                if fill_and_replace_bytes(move fd, tmp.view_of(), path, dir, bytes, synced, keep_mode)? { break }
             },
             .Err(error) => if error != std.os.EEXIST { fail std.os.Errno { code: error } },
         }

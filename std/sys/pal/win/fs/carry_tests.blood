@@ -1,0 +1,184 @@
+/// Tests that a synced replacement keeps what an NTFS file holds besides its bytes.
+namespace std
+
+@derive(Copy)
+priv struct CarryTest {}
+
+/// 2020-01-02T00:00:00Z as a `FILETIME`.
+priv const CARRY_TEST_CREATED: i64 = 132223968000000000
+
+/// A self-relative descriptor with a protected DACL that grants Everyone full access.
+priv fn CarryTest.protected_dacl() -> Vec<u64> {
+    [
+        0x0000_0000_9004_0001, 0x0000_0000_0000_0000, 0x001C_0002_0000_0014,
+        0x0014_0000_0000_0001, 0x0000_0101_001F_01FF, 0x0000_0000_0100_0000,
+    ]
+}
+
+priv fn CarryTest.open(path: str) -> u64 {
+    if std.os.target() is .Windows {
+        let wide = std.sys.to_win32_wide_path(path)
+        let h = provide { std.rt.WinKernelSys } {
+            std.rt.WinKernelSys.create_file_w(
+                std.rt.win_opt_ptr(win_fs_u16_ptr(wide.view_of())), WIN_FILE_READ_ATTRIBUTES, std.sys.WIN_SHARE_ALL, .None, WIN_OPEN_EXISTING, 0, 0,
+            )
+        }
+        assert wide[wide.len() - 1] == 0
+        assert h != std.os.WIN_INVALID_HANDLE
+        h
+    } else { 0 }
+}
+
+priv fn CarryTest.dacl(path: str) -> Vec<u64> fails { std.os.Errno } {
+    let h = CarryTest.open(path)
+    defer win_rename_close(h)
+    win_carry_query_dacl(h)?
+}
+
+priv fn CarryTest.kept(path: str) -> WinKept fails { std.os.Errno } {
+    let h = CarryTest.open(path)
+    defer win_rename_close(h)
+    win_carry_read_basic(h)?
+}
+
+priv fn CarryTest.stream_name(name: str) -> Vec<u16> {
+    let units = std.sys.utf8_to_utf16_nul(":$name:$$DATA")
+    units.truncate(units.len() - 1)
+    units
+}
+
+priv fn CarryTest.add_stream(path: str, name: str, bytes: [u8]) fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let h = CarryTest.open(path)
+        defer win_rename_close(h)
+        let units = CarryTest.stream_name(name)
+        let s = win_nt_open_relative(h, units.view_of(), WIN_FILE_WRITE_DATA | WIN_SYNCHRONIZE, NT_FILE_CREATE, NT_OPT_SYNCHRONOUS_IO_NONALERT)?
+        defer win_rename_close(s)
+        let put = std.rt.win_u32_out_some()
+        let ok = provide { std.rt.WinKernelSys } {
+            std.rt.WinKernelSys.write_file(std.rt.win_opt_ptr(s), std.rt.win_opt_ptr(win_fs_u8_ptr(bytes)), bytes.len().to_u32(), mut put, .None)
+        }
+        assert ok != 0 && std.rt.win_u32_out_value(put).to_u64() == bytes.len()
+    } else { fail std.os.Errno { code: std.os.ENOSYS } }
+}
+
+priv fn CarryTest.read_stream(path: str, name: str) -> Vec<u8> fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let h = CarryTest.open(path)
+        defer win_rename_close(h)
+        let units = CarryTest.stream_name(name)
+        let s = win_nt_open_relative(h, units.view_of(), WIN_FILE_READ_DATA | WIN_SYNCHRONIZE, NT_FILE_OPEN, NT_OPT_SYNCHRONOUS_IO_NONALERT)?
+        defer win_rename_close(s)
+        let buf = Vec.filled<u8>(200000, 0)
+        let got = std.rt.win_u32_out_some()
+        let ok = provide { std.rt.WinKernelSys } {
+            std.rt.WinKernelSys.read_file(std.rt.win_opt_ptr(s), std.rt.win_opt_ptr(win_fs_u8_ptr(buf.view_of())), 200000, mut got, .None)
+        }
+        assert ok != 0
+        buf.truncate(std.rt.win_u32_out_value(got).to_u64())
+        buf
+    } else { fail std.os.Errno { code: std.os.ENOSYS } }
+}
+
+@target(os: "windows")
+test "Windows Fs.write keeps an existing file's DACL, streams, attributes, creation time, and name" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let top = std.os.temp_dir("/tmp", "blood-carry")?
+        defer { let _ = try std.os.remove_all(top) }
+        let long = std.path.join_in(.Windows, std.path.join_in(.Windows, top, "p".repeat(120)), "q".repeat(120))
+        for dir in [std.path.join_in(.Windows, top, "short"), long] {
+            std.sys.Fs.make_dir_all(dir)?
+            let stored = std.path.join_in(.Windows, dir, "Target.txt")
+            std.sys.Fs.write(stored, b"old contents")?
+            let big = Vec.filled<u8>(150000, 7)
+            CarryTest.add_stream(stored, "tag", b"keep")?
+            CarryTest.add_stream(stored, "big", big.view_of())?
+            {
+                let h = CarryTest.open(stored)
+                defer win_rename_close(h)
+                win_carry_set_dacl(h, CarryTest.protected_dacl())?
+            }
+            let attrs = WIN_ATTR_HIDDEN | WIN_ATTR_SYSTEM | WIN_ATTR_READONLY | WIN_ATTR_NOT_CONTENT_INDEXED
+            {
+                let fd = std.os.open(stored, std.os.O_RDWR, 0)?
+                defer std.os.close_quiet(move fd)
+                win_carry_finish(fd.borrow().raw_fd(), WinKept { attrs, creation_time: CARRY_TEST_CREATED, dest: .None })?
+            }
+            let dacl = CarryTest.dacl(stored)?
+
+            std.sys.Fs.write(std.path.join_in(.Windows, dir, "TARGET.txt"), b"new")?
+
+            assert std.sys.Fs.read(stored)? == b"new"
+            let names = [e.name.clone() for e in std.sys.Fs.list(dir)?]
+            assert names == ["Target.txt"]
+            let now = CarryTest.kept(stored)?
+            assert now.attrs == attrs | WIN_ATTR_ARCHIVE
+            assert now.creation_time == CARRY_TEST_CREATED
+            assert CarryTest.dacl(stored)? == dacl
+            assert CarryTest.read_stream(stored, "tag")? == b"keep"
+            assert CarryTest.read_stream(stored, "big")? == big
+        }
+    }
+}
+
+@target(os: "windows")
+test "Windows Fs.write fails and leaves the target alone when a stream cannot be read" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir = std.os.temp_dir("/tmp", "blood-carry-locked")?
+        defer { let _ = try std.os.remove_all(dir) }
+        let path = std.path.join_in(.Windows, dir, "a.txt")
+        std.sys.Fs.write(path, b"one")?
+        CarryTest.add_stream(path, "tag", b"keep")?
+        {
+            let wide = std.sys.to_win32_wide_path(path)
+            wide.truncate(wide.len() - 1)
+            for unit in std.sys.utf8_to_utf16_nul(":tag") { wide.push(unit) }
+            let lock = provide { std.rt.WinKernelSys } {
+                std.rt.WinKernelSys.create_file_w(
+                    std.rt.win_opt_ptr(win_fs_u16_ptr(wide.view_of())), WIN_GENERIC_READ, 0, .None, WIN_OPEN_EXISTING, 0, 0,
+                )
+            }
+            assert wide[wide.len() - 1] == 0
+            assert lock != std.os.WIN_INVALID_HANDLE
+            defer win_rename_close(lock)
+            assert (try std.sys.Fs.write(path, b"two")) is .Err
+        }
+        assert std.sys.Fs.read(path)? == b"one"
+        assert CarryTest.read_stream(path, "tag")? == b"keep"
+        assert std.sys.Fs.list(dir)?.len() == 1
+        std.sys.Fs.write(path, b"two")?
+        assert std.sys.Fs.read(path)? == b"two"
+    }
+}
+
+priv fn CarryTest.save_many(path: str, byte: u8) -> u64 {
+    let failed: u64 = 0
+    provide { std.sys.SystemFs } {
+        for _ in 0..40 {
+            if (try std.sys.Fs.write(path, Vec.filled<u8>(5000, byte))) is .Err { failed += 1 }
+        }
+    }
+    failed
+}
+
+@target(os: "windows")
+test "Windows concurrent Fs.write calls each land whole and keep the streams" {
+    provide { std.os.Libc, std.sys.SystemFs, std.tasks.PoolTasks } {
+        let dir = std.os.temp_dir("/tmp", "blood-carry-race")?
+        defer { let _ = try std.os.remove_all(dir) }
+        let path = std.path.join_in(.Windows, dir, "Shared.txt")
+        std.sys.Fs.write(path, b"start")?
+        CarryTest.add_stream(path, "tag", b"keep")?
+        scope {
+            let a = fork { CarryTest.save_many(path, 1) }
+            let b = fork { CarryTest.save_many(path, 2) }
+            let c = fork { CarryTest.save_many(path, 3) }
+            assert a.join_ok() + b.join_ok() + c.join_ok() == 0
+        }
+        let bytes = std.sys.Fs.read(path)?
+        assert bytes.len() == 5000
+        for b in bytes { assert b == bytes[0] }
+        assert CarryTest.read_stream(path, "tag")? == b"keep"
+        assert std.sys.Fs.list(dir)?.len() == 1
+    }
+}

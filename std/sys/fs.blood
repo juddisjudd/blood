@@ -134,7 +134,9 @@ pub shareable service std.sys.Fs default std.sys.SystemFs {
     /// [[std.os.save_atomic]]: writes a sibling temporary file, flushes file data to stable
     /// storage (`fsync` or its platform equivalent), atomically renames it over `path`, and syncs
     /// the parent directory. On POSIX, replacing an existing regular file preserves its `0777`
-    /// mode bits; creating a new file uses mode `0600` masked by `umask`.
+    /// mode bits; creating a new file uses mode `0600` masked by `umask`. On Windows, replacing an
+    /// existing regular file keeps its access control list, named streams, creation time, stored name,
+    /// and read-only, hidden, system, and not-indexed attributes.
     ///
     /// [[std.sys.Fs.write_atomic]] also uses a sibling temporary file and atomic rename, but omits
     /// `fsync`, so use it for fast atomic replacement when power-loss durability is not required.

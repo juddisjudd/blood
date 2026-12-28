@@ -1,0 +1,341 @@
+/// Carries what an NTFS file keeps besides its bytes onto the staged file that replaces it:
+/// DACL, named streams, attributes, creation time, and stored name. Used by
+/// `std.os.replace_file_bytes`, whose rename puts a new file in the old one's place.
+namespace std;
+
+priv const WIN_READ_CONTROL: u32 = 0x0002_0000
+priv const WIN_WRITE_DAC: u32 = 0x0004_0000
+priv const WIN_FILE_READ_DATA: u32 = 0x0000_0001
+priv const WIN_FILE_WRITE_DATA: u32 = 0x0000_0002
+priv const WIN_ATTR_ARCHIVE: u32 = 0x0000_0020
+priv const WIN_ATTR_NOT_CONTENT_INDEXED: u32 = 0x0000_2000
+/// Attributes that `SetFileInformationByHandle(FileBasicInfo)` can set and a rewrite should keep.
+priv const WIN_ATTR_CARRIED: u32 = WIN_ATTR_READONLY | WIN_ATTR_HIDDEN | WIN_ATTR_SYSTEM | WIN_ATTR_NOT_CONTENT_INDEXED
+
+priv const WIN_FILE_INFO_STREAM: u32 = 7
+priv const WIN_FSTI_OFF_NEXT: u64 = 0
+priv const WIN_FSTI_OFF_NAME_LEN: u64 = 4
+priv const WIN_FSTI_OFF_NAME: u64 = 24
+
+priv const WIN_DACL_SECURITY_INFORMATION: u32 = 4
+priv const WIN_STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023
+/// `SECURITY_DESCRIPTOR.Control` (`u16` at byte 2) as it sits in the descriptor's first `u64`.
+priv const WIN_SD_DACL_AUTO_INHERIT_REQ: u64 = 0x0100 << 16
+priv const WIN_SD_DACL_AUTO_INHERITED: u64 = 0x0400 << 16
+
+priv const WIN_CARRY_COPY_BYTES: u64 = 65536
+
+/// What the staged file still needs once its bytes are written.
+priv struct WinKept {
+    attrs: u32,
+    creation_time: i64,
+    /// The path with its last component as the directory stores it, or `None` when it cannot be read.
+    dest: Option<str>,
+}
+
+priv enum WinCarry {
+    /// Nothing is at the path any more.
+    Gone,
+    /// Another writer replaced the file while it was being read.
+    Superseded,
+    Kept(WinKept),
+}
+
+/// Copies the DACL and named streams of the file at `path` onto staged descriptor `staged`, and
+/// answers the rest for [[win_carry_finish]]. Call it before writing the new bytes, so that a
+/// restricted file's contents never sit under the folder's inherited permissions.
+priv fn win_carry_over(path: [u8], staged: i32) -> WinCarry fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let text = strict_win_path_str(path)?
+        win_require_literal_path(text)?
+        let wide = std.sys.to_win32_wide_path(text)
+        let old = provide { std.rt.WinKernelSys } {
+            std.rt.WinKernelSys.create_file_w(
+                std.rt.win_opt_ptr(win_fs_u16_ptr(wide.view_of())),
+                WIN_FILE_READ_ATTRIBUTES | WIN_READ_CONTROL,
+                std.sys.WIN_SHARE_ALL,
+                .None,
+                WIN_OPEN_EXISTING,
+                WIN_FLAG_BACKUP_SEMANTICS | WIN_FLAG_OPEN_REPARSE_POINT,
+                0,
+            )
+        }
+        let gle = if old == std.os.WIN_INVALID_HANDLE { win_carry_last_error() } else { 0 }
+        if wide.len() == 0 || wide[wide.len() - 1] != 0 { fail std.os.Errno { code: std.os.EINVAL } }
+        if old == std.os.WIN_INVALID_HANDLE {
+            let code = std.sys.win32_error_to_errno(gle)
+            if code == std.os.ENOENT { return .Gone }
+            fail std.os.Errno { code }
+        }
+        defer win_rename_close(old)
+        let pin = win_fd_pin(staged)?
+        defer win_fd_unpin(move pin)
+        try {
+            win_carry_dacl(old, pin.handle)?
+            win_carry_streams(old, pin.handle)?
+            let kept = win_carry_read_basic(old)?
+            if win_carry_stored_leaf(wide.view_of()) is .Some(leaf) {
+                kept.dest = .Some("${text[0..win_carry_leaf_start(text)]}$leaf")
+            }
+            if win_carry_is_deleted(old) { .Superseded } else { WinCarry.Kept(kept) }
+        } catch {
+            std.os.Errno { code } => {
+                if win_carry_is_deleted(old) { .Superseded } else { fail std.os.Errno { code } }
+            },
+        }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+/// Applies the attributes and creation time in `kept` to staged descriptor `staged`.
+priv fn win_carry_finish(staged: i32, kept: WinKept) fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let pin = win_fd_pin(staged)?
+        defer win_fd_unpin(move pin)
+        let basic = win_zero_basic_info()
+        basic.creation_time = kept.creation_time
+        basic.file_attributes = (kept.attrs & WIN_ATTR_CARRIED) | WIN_ATTR_ARCHIVE
+        let ok = provide { WinFsSys } {
+            WinFsSys.set_file_information_by_handle(
+                pin.handle, WIN_FILE_INFO_BASIC, std.rt.win_opt_ptr(win_basic_info_addr(basic)), WIN_FBI_SIZE.to_u32(),
+            )
+        }
+        if ok == 0 { fail std.os.Errno { code: std.sys.win32_error_to_errno(win_carry_last_error()) } }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+priv fn win_carry_last_error() -> u32 {
+    if std.os.target() is .Windows {
+        provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.get_last_error() }
+    } else { 0 }
+}
+
+priv fn win_carry_is_deleted(h: u64) -> bool {
+    if std.os.target() is .Windows {
+        let info = win_zero_std_info()
+        let ok = provide { WinFsSys } {
+            WinFsSys.get_file_information_by_handle_ex(
+                h, WIN_FILE_INFO_STANDARD, std.rt.win_opt_ptr(win_std_info_addr(info)), WIN_FSI_SIZE.to_u32(),
+            )
+        }
+        ok == 0 || info.delete_pending != 0 || info.num_links == 0
+    } else { false }
+}
+
+priv fn win_carry_read_basic(h: u64) -> WinKept fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let basic = win_zero_basic_info()
+        let ok = provide { WinFsSys } {
+            WinFsSys.get_file_information_by_handle_ex(
+                h, WIN_FILE_INFO_BASIC, std.rt.win_opt_ptr(win_basic_info_addr(basic)), WIN_FBI_SIZE.to_u32(),
+            )
+        }
+        if ok == 0 { fail std.os.Errno { code: std.sys.win32_error_to_errno(win_carry_last_error()) } }
+        WinKept {
+            attrs: basic.file_attributes,
+            creation_time: basic.creation_time,
+            dest: .None,
+        }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+priv fn win_carry_leaf_start(path: str) -> u64 {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' && path.byte(at - 1) != '\\' && path.byte(at - 1) != ':' { at -= 1 }
+    at
+}
+
+/// Looks the name up by path: a handle's own name follows the file if another process moves it.
+priv fn win_carry_stored_leaf(wide: [u16]) -> Option<str> {
+    if std.os.target() is .Windows {
+        let data = win_zero_find_data()
+        let found = provide { WinFsSys } {
+            WinFsSys.find_first_file_w(std.rt.win_opt_ptr(win_fs_u16_ptr(wide)), mut data)
+        }
+        if found == std.os.WIN_INVALID_HANDLE { return .None }
+        let _ = provide { WinFsSys } { WinFsSys.find_close(found) }
+        match try std.sys.utf16_slice_to_utf8(data.file_name) {
+            .Ok(leaf) => if leaf == "" { .None } else { .Some(leaf) },
+            .Err(_) => .None,
+        }
+    } else { .None }
+}
+
+priv fn win_carry_reopen(file: u64, access: u32) -> u64 fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let h = provide { std.rt.WinKernelSys } {
+            std.rt.WinKernelSys.re_open_file(
+                file, access, std.sys.WIN_SHARE_ALL, WIN_FLAG_BACKUP_SEMANTICS | WIN_FLAG_OPEN_REPARSE_POINT,
+            )
+        }
+        if h == 0 || h == std.os.WIN_INVALID_HANDLE {
+            fail std.os.Errno { code: std.sys.win32_error_to_errno(win_carry_last_error()) }
+        }
+        h
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+/// The self-relative security descriptor of `h` holding only its DACL, padded to whole `u64`s.
+priv fn win_carry_query_dacl(file: u64) -> Vec<u64> fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let query_fp = win_carry_nt_proc("NtQuerySecurityObject")?
+        let (_, rtl_fp) = std.rt.win_nt_resolve()
+        let h = win_carry_reopen(file, WIN_READ_CONTROL)?
+        defer win_rename_close(h)
+        let words: u64 = 64
+        for _ in 0..8 {
+            let sd = Vec.filled<u64>(words, 0)
+            let needed: u32 = 0
+            let status = provide { WinNtSys } {
+                WinNtSys.nt_query_security_object(
+                    query_fp, h, WIN_DACL_SECURITY_INFORMATION, win_fs_u64_ptr(sd.view_of()), (words * 8).to_u32(), mut needed,
+                )
+            }
+            if (status & 0x8000_0000) == 0 {
+                sd.truncate((needed.to_u64() + 7) / 8)
+                return sd
+            }
+            if status != WIN_STATUS_BUFFER_TOO_SMALL { fail std.os.Errno { code: win_nt_err(status, rtl_fp) } }
+            let asked = (needed.to_u64() + 7) / 8
+            words = if asked > words { asked } else { words * 2 }
+        }
+        fail std.os.Errno { code: std.os.EIO }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+/// An `ntdll.dll` export. std links no `advapi32`, which holds the documented wrappers.
+priv fn win_carry_nt_proc(name: str) -> u64 fails { std.os.Errno } {
+    let fp: u64 = if std.os.target() is .Windows {
+        provide { std.rt.WinKernelSys } {
+            let ntdll = std.rt.win_opt_ptr_raw(std.rt.WinKernelSys.get_module_handle_a("ntdll.dll"))
+            if ntdll == 0 { 0 } else { std.rt.win_opt_ptr_raw(std.rt.WinKernelSys.get_proc_address(ntdll, name)) }
+        }
+    } else { 0 }
+    if fp == 0 { fail std.os.Errno { code: std.os.ENOSYS } }
+    fp
+}
+
+/// Gives staged handle `staged` the DACL of `old`, unless it already has the same one.
+priv fn win_carry_dacl(old: u64, staged: u64) fails { std.os.Errno } {
+    let want = win_carry_query_dacl(old)?
+    if want == win_carry_query_dacl(staged)? { return }
+    win_carry_set_dacl(staged, want)?
+}
+
+priv fn win_carry_set_dacl(staged: u64, sd: Vec<u64>) fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        if sd.len() == 0 { fail std.os.Errno { code: std.os.EINVAL } }
+        let set_fp = win_carry_nt_proc("NtSetSecurityObject")?
+        let (_, rtl_fp) = std.rt.win_nt_resolve()
+        let h = win_carry_reopen(staged, WIN_READ_CONTROL | WIN_WRITE_DAC)?
+        defer win_rename_close(h)
+        let want = sd.clone()
+        // The kernel drops "auto-inherited" from a new DACL unless the request bit comes with it.
+        if (want[0] & WIN_SD_DACL_AUTO_INHERITED) != 0 {
+            want[0] = want[0] | WIN_SD_DACL_AUTO_INHERIT_REQ
+        }
+        let status = provide { WinNtSys } {
+            WinNtSys.nt_set_security_object(set_fp, h, WIN_DACL_SECURITY_INFORMATION, win_fs_u64_ptr(want.view_of()))
+        }
+        if want.len() == 0 { fail std.os.Errno { code: std.os.EIO } }
+        if (status & 0x8000_0000) != 0 { fail std.os.Errno { code: win_nt_err(status, rtl_fp) } }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+/// The names of the named data streams of `h`, each as `:name:$DATA`. A volume without streams
+/// has none.
+priv fn win_carry_stream_names(h: u64) -> Vec<Vec<u16>> fails { std.os.Errno } {
+    let names: Vec<Vec<u16>> = []
+    if std.os.target() is .Windows {
+        let size: u64 = 4096
+        loop {
+            let words = Vec.filled<u64>(size / 8, 0)
+            let base = win_fs_u64_ptr(words.view_of())
+            let ok = provide { WinFsSys } {
+                WinFsSys.get_file_information_by_handle_ex(h, WIN_FILE_INFO_STREAM, std.rt.win_opt_ptr(base), size.to_u32())
+            }
+            if ok == 0 {
+                let gle = win_carry_last_error()
+                if gle == WIN_ERR_MORE_DATA && size < 16777216 {
+                    size *= 4
+                    continue
+                }
+                if gle == WIN_ERR_HANDLE_EOF || gle == WIN_ERR_INVALID_PARAMETER || gle == WIN_ERR_NOT_SUPPORTED || gle == WIN_ERR_INVALID_FUNCTION {
+                    return names
+                }
+                fail std.os.Errno { code: std.sys.win32_error_to_errno(gle) }
+            }
+            let at: u64 = 0
+            loop {
+                if at + WIN_FSTI_OFF_NAME > size { fail std.os.Errno { code: std.os.EIO } }
+                let bytes = win_fs_load_u32(base, at + WIN_FSTI_OFF_NAME_LEN).to_u64()
+                if at + WIN_FSTI_OFF_NAME + bytes > size { fail std.os.Errno { code: std.os.EIO } }
+                let name: Vec<u16> = Vec.with_capacity<u16>(bytes / 2)
+                for i in 0..bytes / 2 {
+                    let off = at + WIN_FSTI_OFF_NAME + i * 2
+                    name.push(win_fs_load_u8(base, off).to_u16() | (win_fs_load_u8(base, off + 1).to_u16() << 8))
+                }
+                // The unnamed stream, `::$DATA`, is the file's own bytes.
+                if name.len() > 1 && name[1] != 58 { names.push(move name) }
+                let next = win_fs_load_u32(base, at + WIN_FSTI_OFF_NEXT).to_u64()
+                if next == 0 { break }
+                at += next
+            }
+            if words.len() == 0 { fail std.os.Errno { code: std.os.EIO } }
+            return names
+        }
+    }
+    names
+}
+
+priv fn win_carry_streams(old: u64, staged: u64) fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let opts = NT_OPT_NON_DIRECTORY_FILE | NT_OPT_SYNCHRONOUS_IO_NONALERT
+        for name in win_carry_stream_names(old)? {
+            let from = win_nt_open_relative(old, name.view_of(), WIN_FILE_READ_DATA | WIN_SYNCHRONIZE, NT_FILE_OPEN, opts)?
+            defer win_rename_close(from)
+            let to = win_nt_open_relative(staged, name.view_of(), WIN_FILE_WRITE_DATA | WIN_SYNCHRONIZE, NT_FILE_CREATE, opts)?
+            defer win_rename_close(to)
+            win_carry_copy_bytes(from, to)?
+        }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
+
+priv fn win_carry_copy_bytes(from: u64, to: u64) fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        provide { std.mem.Arena, std.rt.WinKernelSys } {
+            let buf = std.slice.new<u8>(WIN_CARRY_COPY_BYTES, 0)
+            let ptr = std.rt.win_opt_ptr(win_fs_u8_ptr(buf))
+            loop {
+                let got = std.rt.win_u32_out_some()
+                if std.rt.WinKernelSys.read_file(std.rt.win_opt_ptr(from), ptr, WIN_CARRY_COPY_BYTES.to_u32(), mut got, .None) == 0 {
+                    let gle = std.rt.WinKernelSys.get_last_error()
+                    if gle == WIN_ERR_HANDLE_EOF { return }
+                    fail std.os.Errno { code: std.sys.win32_error_to_errno(gle) }
+                }
+                let n = std.rt.win_u32_out_value(got)
+                if n == 0 { return }
+                let put = std.rt.win_u32_out_some()
+                if std.rt.WinKernelSys.write_file(std.rt.win_opt_ptr(to), ptr, n, mut put, .None) == 0 {
+                    fail std.os.Errno { code: std.sys.win32_error_to_errno(std.rt.WinKernelSys.get_last_error()) }
+                }
+                if std.rt.win_u32_out_value(put) != n { fail std.os.Errno { code: std.os.EIO } }
+            }
+        }
+    } else {
+        fail std.os.Errno { code: std.os.ENOSYS }
+    }
+}
