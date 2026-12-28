@@ -108,6 +108,27 @@ test "emit_cc_sanitizer_identity forces Clang, preserves None, switches cleanly,
     assert s_asan != s_tsan && s_asan != s_ubsan && s_tsan != s_ubsan
 }
 
+priv fn san_raw_key(cc: CcIdentity) -> blood.Hash {
+    blood.Hash.of_def(compiler.derive_key("blood.unit.obj.v6", cc, "00"))
+}
+
+priv fn san_obj_key(cc: CcIdentity) -> blood.Hash {
+    blood.Hash.of_def(emit_obj_key(cc, "00"))
+}
+
+test "emit_obj_key folds EMIT_ASAN_RECIPE into ASan keys only" {
+    assert EMIT_ASAN_RECIPE == "a1"
+    let asan = CcIdentity { version: "clang", target: "t", flags: ["-O1", "-fsanitize=address"], backend: .Clang }
+    assert san_obj_key(asan) != san_raw_key(asan)
+    assert san_obj_key(asan) == san_raw_key(CcIdentity { version: "clang $EMIT_ASAN_RECIPE", ..asan.clone() })
+
+    let sized = CcIdentity { flags: ["-Os", "-fsanitize=address"], ..asan.clone() }
+    assert san_obj_key(sized) == san_raw_key(CcIdentity { version: "clang $EMIT_SIZE_RECIPE $EMIT_ASAN_RECIPE", ..sized.clone() })
+
+    let tsan = CcIdentity { flags: ["-O1", "-fsanitize=thread"], ..asan.clone() }
+    assert san_obj_key(tsan) == san_raw_key(tsan)
+}
+
 test "emit_shard_spec_with_sanitizer separates keys across all modes and preserves None" {
     let spec = ShardSpec { kind: ShardKind.FnShard { bucket: ShardBucket.body(0u8) }, spec_digest: blood.Hash { a: 1, b: 2, c: 3, d: 4 }, members: [] }
     let sp_none = emit_shard_spec_with_sanitizer(spec.clone(), compiler.Sanitizer.None)
