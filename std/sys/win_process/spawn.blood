@@ -227,6 +227,7 @@ priv struct WinChild {
     priv exit_pending: bool,
     reaped: bool,
     exit: std.sys.Exit,
+    raw_exit: Option<u32>,
 }
 
 priv fn winp_child_empty() -> WinChild {
@@ -244,6 +245,7 @@ priv fn winp_child_empty() -> WinChild {
         exit_pending: false,
         reaped: false,
         exit: std.sys.Exit.Unknown,
+        raw_exit: .None,
     }
 }
 
@@ -993,5 +995,6 @@ priv fn winp_spawn_child(
         exit_pending: false,
         reaped: false,
         exit: std.sys.Exit.Unknown,
+        raw_exit: .None,
     }
 }

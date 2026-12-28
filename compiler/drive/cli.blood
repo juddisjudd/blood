@@ -1016,6 +1016,7 @@ pub fn main() -> u8 {
         }
         let text = format_terminal_output(out, streams)
         let _ = if out.to_stdout { try std.os.print(text) } else { try std.os.eprint(text) }
+        if out.rendered.win_code is .Some(code) { std.os.exit_u32(code) }
         out.rendered.code
     }
 }

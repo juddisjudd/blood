@@ -392,6 +392,27 @@ test "blood run: cache keys, exit codes, env stripping, and cache base resolutio
     }
 }
 
+@target(os: "windows")
+test "blood run: a child's Windows exit code wider than 8 bits is kept whole" {
+    provide { std.os.Libc, std.sys.SystemEnv } {
+        let cmd_exe = "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe"
+        let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+        let cases: [(str, u8, Option<u32>); 5] = [
+            ("0", 0, .None),
+            ("42", 42, .None),
+            ("256", 1, .Some(256)),
+            ("1000", 232, .Some(1000)),
+            ("-1073741819", 139, .Some(0xC000_0005)),
+        ]
+        for (arg, code, win_code) in cases {
+            let out = run_spawn_and_render(cmd_exe, ["/d", "/c", "exit", arg.clone()], .None, opts)
+            assert out.code == code && out.win_code == win_code && out.text == ""
+        }
+        let missing = run_spawn_and_render("C:\\blood-missing\\none.exe", [], .None, opts)
+        assert missing.code == 127 && missing.win_code is .None
+    }
+}
+
 test "blood run: script reader rejects NUL bytes, directories, oversized files, devices, and FIFOs" {
     provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let tmp = std.r#test.TempDir.with_prefix("blood-run-read")?

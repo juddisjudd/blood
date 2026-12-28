@@ -422,6 +422,7 @@ pub fn run_env_strip_blood_profile(env: Vec<str>) -> Vec<str> {
 }
 
 /// Convert a child process [[std.sys.Exit]] into a shell-style exit status clamped to `0..=255`.
+/// On Windows, `blood run` exits with a wider child code unchanged (`Rendered.win_code`).
 pub fn run_exit_to_code(exit: std.sys.Exit) -> i32 {
     match exit {
         std.sys.Exit.Code { code } => code.to_i32()
@@ -498,6 +499,29 @@ priv fn run_filtered_env(explicit_env: Option<Vec<str>>) -> Option<Vec<str>> nee
     .None
 }
 
+/// How a `blood run` child ended, with its Windows exit code when that is wider than 8 bits.
+@derive(Copy)
+priv struct RunChildExit {
+    priv exit: std.sys.Exit
+    priv win_code: Option<u32> = .None
+}
+
+priv fn run_spawn_windows(
+    cmd: std.sys.Command,
+    opts: std.sys.SpawnOptions,
+) -> RunChildExit needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, opts)?
+    let _ = try { child.wait_within(std.u64.MAX)? } catch {
+        e => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        }
+    }
+    let win_code = child.win_exit_code()
+    let exit = std.sys.IoChild.wait(move child)?
+    RunChildExit { exit, win_code: if win_code is .Some(code) && code > 255 { win_code } else { .None } }
+}
+
 /// Spawn `program` with `args` and `opts`, stripping all `BLOOD_PROFILE_*` environment entries.
 /// On Linux and macOS, forwards `SIGTERM` to the child and restores the prior disposition after
 /// reaping so `SIGTERM` never orphans the spawned binary and caller `defer` cleanups still run.
@@ -506,25 +530,13 @@ priv fn run_child_with(
     args: Vec<str>,
     explicit_env: Option<Vec<str>>,
     opts: std.sys.SpawnOptions,
-) -> std.sys.Exit needs { std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError } {
+) -> RunChildExit needs { std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError } {
     let filtered_env = run_filtered_env(explicit_env)
-    if std.os.target() is .Windows | .Wasm {
-        if filtered_env is .Some(env) {
-            let cmd = std.sys.command(program)
-            for a in args { std.sys.arg(mut cmd, a) }
-            cmd.env = .Some(env)
-            let child = std.sys.spawn_io(cmd, opts)?
-            return std.sys.IoChild.wait(move child)?
-        }
-        let argv: Vec<std.bytes.Bytes> = Vec.with_capacity(args.len() + 1u64)
-        argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(program)))
-        for a in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
-        return std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), opts)?
-    }
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = filtered_env
-    run_spawn_forwarding(cmd, opts)?
+    if std.os.target() is .Windows | .Wasm { return run_spawn_windows(cmd, opts)? }
+    RunChildExit { exit: run_spawn_forwarding(cmd, opts)? }
 }
 
 priv fn run_spawn_and_render_as(
@@ -536,8 +548,8 @@ priv fn run_spawn_and_render_as(
 ) -> blood.diag.Rendered needs { std.os.Libc } {
     try {
         provide { std.sys.SystemProcess, std.sys.ProcSys } {
-            let exit = run_child_with(program, args, explicit_env, opts)?
-            blood.diag.Rendered { text: "", code: run_exit_to_code(exit).to_u8() }
+            let ended = run_child_with(program, args, explicit_env, opts)?
+            blood.diag.Rendered { text: "", code: run_exit_to_code(ended.exit).to_u8(), win_code: ended.win_code }
         }
     } catch {
         std.sys.IoError { kind, path } => {

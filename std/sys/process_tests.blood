@@ -4431,6 +4431,36 @@ test "Windows Process.kill reports Exit.Signal and keeps voluntary 137 as Exit.C
     }
 }
 
+@target(os: "windows")
+test "IoChild.win_exit_code keeps the 32 bits that Exit narrows" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        let cmd_exe = "${win_sysroot()}\\System32\\cmd.exe"
+        let cases: [(str, u32, std.sys.Exit); 5] = [
+            ("0", 0, .Code { code: 0 }),
+            ("3", 3, .Code { code: 3 }),
+            ("256", 256, .Code { code: 1 }),
+            ("1000", 1000, .Code { code: 232 }),
+            ("-1073741819", 0xC000_0005, .Signal { number: 11 }),
+        ]
+        for (arg, full, narrowed) in cases {
+            let cmd = std.sys.command(cmd_exe)
+            for a in ["/d", "/c", "exit", arg.clone()] { std.sys.arg(mut cmd, a) }
+            let ch = win_kill_spawn_null(cmd)?
+            let polled = try std.sys.IoChild.wait_within(mut ch, 10_000_000_000)
+            let got = ch.win_exit_code()
+            let waited = std.sys.IoChild.wait(move ch)?
+            assert polled is .Ok(.Some(_))
+            assert got == .Some(full)
+            assert waited == narrowed
+        }
+
+        let live = win_kill_spawn_ping("${win_sysroot()}\\System32\\ping.exe")?
+        let early = live.win_exit_code()
+        std.sys.IoChild.abort(move live)
+        assert early is .None
+    }
+}
+
 test "proc_exit_waiter gates Linux pidfd_open on Bionic libc.so and latches ENOSYS and EPERM" {
     // Older Bionic without pidfd_open anywhere -> false.
     assert !linux_pidfd_probeable(

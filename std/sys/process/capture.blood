@@ -600,6 +600,13 @@ pub fn std.sys.IoChild.try_wait(mut c: std.sys.IoChild) -> std.Option<std.sys.Ex
     }
 }
 
+/// The full 32-bit Windows exit code of `c`, which [[std.sys.Exit]] narrows to 8 bits or a signal.
+/// `None` until [[std.sys.IoChild.try_wait]] or [[std.sys.IoChild.wait_within]] reports the exit,
+/// and always `None` on other hosts.
+pub fn std.sys.IoChild.win_exit_code(c: std.sys.IoChild) -> std.Option<u32> {
+    c.win.child.raw_exit
+}
+
 /// Waits up to `timeout_ns` for `c` to exit while keeping `stdin` open and without consuming `c`.
 /// Drains any ready bytes from captured `stdout`/`stderr` pipes into `c`'s internal buffers so a
 /// child writing before exit cannot deadlock (subsequent reads and `close` return those bytes).

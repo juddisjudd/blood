@@ -410,11 +410,17 @@ pub fn std.os.filter(body: |[u8], mut std.bytes.Bytes| -> ()) needs { std.os.Lib
 /// Ends the process with exit status `code`, without returning. To set the status when a program
 /// finishes normally, return a `u8` from `main`, which needs no FFI.
 pub fn std.os.exit(code: u8) needs { std.os.Libc } {
+    std.os.exit_u32(code.to_u32())
+}
+
+/// Ends the process like [[std.os.exit]], with a 32-bit exit status. Windows reports all 32 bits;
+/// other hosts report the low 8.
+pub fn std.os.exit_u32(code: u32) needs { std.os.Libc } {
     std.rt.profile_process_exit()
     if std.os.target() is .Windows {
-        win_exit_process(code.to_u32())
+        win_exit_process(code)
     } else {
-        provide { std.sys.ProcSys } { std.sys.ProcSys._exit(code.to_i32()) }
+        provide { std.sys.ProcSys } { std.sys.ProcSys._exit((code & 255u32).to_i32()) }
     }
 }
 

@@ -314,6 +314,7 @@ priv fn winp_reap_child_handles_bounded(mut c: WinChild, wait_ms: u32) -> Option
         } else {
             let code: u32 = 0u32
             let ok: i32 = winp_get_exit_code_process(c.h_process, mut code)
+            if ok != 0 { c.raw_exit = .Some(code) }
             Option.Some(if ok != 0 { std.sys.win_exit_code_to_exit(code) } else { std.sys.Exit.Unknown })
         }
         winp_close_handle(c.h_process)

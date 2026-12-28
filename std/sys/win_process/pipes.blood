@@ -775,6 +775,7 @@ priv fn win_pipe_try_wait(mut wp: WinPipeChild) -> std.Option<std.sys.Exit> {
     }
     let code: u32 = 0u32
     let ok: i32 = winp_get_exit_code_process(wp.child.h_process, mut code)
+    if ok != 0 { wp.child.raw_exit = .Some(code) }
     let exit: std.sys.Exit = if ok != 0 { std.sys.win_exit_code_to_exit(code) } else { std.sys.Exit.Unknown }
     winp_close_handle(wp.child.h_process)
     wp.child.h_process = 0u64
