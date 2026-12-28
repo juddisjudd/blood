@@ -678,3 +678,39 @@ test "emit_cc_digest_for_build matches emit_cc_digest_clang_with for None and si
         }
     }
 }
+
+test "ASan objects have the same bytes whichever directory staged them" {
+    if std.os.target() is .Wasm { return }
+    provide { std.os.Libc } {
+        let cc_path = blood.drive_core.cc_program()
+        let dir = blood.drive_core.scratch_work_dir("asan-object-bytes")?
+        defer { std.os.remove_all(dir) ?? () }
+        let probed = probe_cc(cc_path, blood.drive_core.EmitPurpose.Test)?
+        let cc = emit_cc_sanitizer_identity(probed, compiler.Sanitizer.Address)
+        let ir = "target triple = \"${cc.target}\"\n@g = global i32 7\ndefine i32 @f() sanitize_address {\n  %v = load i32, ptr @g\n  ret i32 %v\n}\n"
+        let plan = EmitPlan { target: cc.target.clone(), units: [san_raw_unit("shard_a", ir)], hits: 0, renders: 1 }
+        let cfg = EmitConfig { purpose: .Test, emitter: san_test_emitter()?, cc: cc.clone(), cc_path }
+        let hex = plan.units[0].bytes_hex.clone()
+        let near = "$dir/a"
+        let far = "$dir/nested/longer/b"
+        assert compile_objects(plan, cfg, near)?.compiled == 1
+        assert compile_objects(plan, cfg, far)?.compiled == 1
+        let first = ort_read(emit_obj_path(near, cc, hex))?
+        let second = ort_read(emit_obj_path(far, cc, hex))?
+        assert std.bytes.eq(first.view_of(), second.view_of())
+        assert san_bytes_contains(first, "$hex.ll")
+    }
+}
+
+test "emit_asan_cc_command compiles by leaf name inside the stage directory" {
+    let cc = emit_cc_sanitizer_identity(san_base_cc(CcBackend.Clang), compiler.Sanitizer.Address)
+    let cmd = emit_asan_cc_command("clang", cc, "/objs/tmp-1-2", "ab.ll", "o1.o.tmp", .Some("0.opt.yaml"), [])
+    assert cmd.program == "clang" && cmd.cwd == "/objs/tmp-1-2"
+    let args = cmd.args
+    assert args[args.len() - 4..args.len()] == ["-o", "../o1.o.tmp", "--", "ab.ll"]
+    assert args.contains("-foptimization-record-file=0.opt.yaml")
+    let relative = emit_asan_cc_command("tools/clang", cc, "/objs/tmp-1-2", "ab.ll", "o1.o.tmp", .None, [])
+    assert blood.drive_core.path_is_abs(relative.program) && relative.program.ends_with("/tools/clang")
+    let absolute = emit_asan_cc_command("/opt/clang", cc, "/objs/tmp-1-2", "ab.ll", "o1.o.tmp", .None, [])
+    assert absolute.program == "/opt/clang"
+}

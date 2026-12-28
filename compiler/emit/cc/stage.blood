@@ -39,6 +39,29 @@ priv fn emit_cc_argv(cc_path: str, cc: CcIdentity, ll_path: str, tmp_obj: str, r
     argv
 }
 
+/// Clang command for one staged shard under AddressSanitizer. ASan stores the input path it is given
+/// in the object, so the shard compiles from inside `stage_dir` by leaf name: a path naming that
+/// random directory would give two builds different bytes for one object key. `obj_leaf` lands in
+/// `stage_dir`'s parent, and a relative `cc_path` still means the caller's own directory.
+priv fn emit_asan_cc_command(
+    cc_path: str,
+    cc: CcIdentity,
+    stage_dir: str,
+    ll_leaf: str,
+    obj_leaf: str,
+    remarks_leaf: Option<str>,
+    env: Vec<str>,
+) -> std.sys.Command {
+    let has_dir = cc_path.contains("/") || (std.os.target() is .Windows && cc_path.contains("\\"))
+    let program = cc_path.clone()
+    if has_dir && !blood.drive_core.path_is_abs(cc_path) && blood.drive_core.call_cwd() is .Some(cwd) {
+        program = "$cwd/$cc_path"
+    }
+    let cmd = native_cc_command(emit_cc_argv(program, cc, ll_leaf, "../$obj_leaf", remarks_leaf), env)
+    std.sys.in_dir(mut cmd, stage_dir)
+    cmd
+}
+
 /// Mirrors [[emit_unit_opt_level]] with `plan_level` (`emit_llvm_options(cc).level`) hoisted onto
 /// the caller thread so `PoolTasks` workers never reach `verify_knob_on`'s non-`shareable`
 /// `EnvRawSys` (`getenv`).
@@ -648,6 +671,7 @@ priv fn compile_objects_backed(
     let tmps: Vec<str> = []
     let cc_env = native_cc_env()
     let cmds: Vec<std.sys.Command> = Vec.with_capacity(total)
+    let is_asan = sanitizer_from_cc_flags(cfg.cc.flags) is compiler.Sanitizer.Address
     for k: u64 in 0..total {
         let job = st.jobs[order[k]]
         // Always stage inside `objs_dir` so host-cache write failures (full volume or write-denied
@@ -655,7 +679,15 @@ priv fn compile_objects_backed(
         let tmp_o = "${job.obj}.tmp.${pid.to_i64()}.$nonce.$k"
         tmps.push(tmp_o.clone())
         let rec_tmp: Option<str> = if job.remarks is Option.Some { Option<str>.Some { value: "$stage_dir/$k.opt.yaml" } } else { Option<str>.None }
-        cmds.push(native_cc_command(emit_cc_argv(eff_cc, cfg.cc, job.ll, tmp_o, rec_tmp), cc_env))
+        cmds.push(if is_asan {
+            let rec_leaf: Option<str> = if rec_tmp is .Some { .Some("$k.opt.yaml") } else { .None }
+            emit_asan_cc_command(
+                eff_cc, cfg.cc, stage_dir, "${plan.units[job.unit].bytes_hex}.ll",
+                "${job.obj_name}.tmp.${pid.to_i64()}.$nonce.$k", rec_leaf, cc_env,
+            )
+        } else {
+            native_cc_command(emit_cc_argv(eff_cc, cfg.cc, job.ll, tmp_o, rec_tmp), cc_env)
+        })
     }
     let cc_start_ns = blood.drive_core.clock_now_ns()
     let codes: Vec<u32> = []
